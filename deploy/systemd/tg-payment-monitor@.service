@@ -1,0 +1,24 @@
+[Unit]
+Description=tg-payment-monitor instance %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tg-payment-%i
+Group=tg-payment-%i
+WorkingDirectory=/opt/tg-payment-monitor
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/tg-payment-monitor/.venv/bin/tg-payment-monitor --config /etc/tg-payment-monitor/%i/config.yaml --env /etc/tg-payment-monitor/%i/.env
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/tg-payment-monitor/%i
+MemoryMax=256M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

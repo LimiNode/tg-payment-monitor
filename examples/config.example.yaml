@@ -1,0 +1,45 @@
+instance:
+  name: example
+
+bot:
+  name: LimiNode Treasury
+
+telegram:
+  admin_chat_id: 0 # Prefer TELEGRAM_ADMIN_CHAT_ID in .env
+  admin_user_ids: []
+
+polling:
+  interval_seconds: 60
+  request_timeout_seconds: 15
+
+storage:
+  database: data/monitor.sqlite3
+
+providers:
+  bitcoin:
+    api_url: https://mempool.space/api
+  ethereum:
+    api_url: https://api.etherscan.io/v2/api
+  tron:
+    api_url: https://api.trongrid.io
+
+wallets:
+  - id: research-btc
+    provider: bitcoin
+    address: "bc1qreplace_me"
+    asset: BTC
+    confirmations_required: 1
+  - id: research-eth
+    provider: ethereum
+    address: "0xreplace_me"
+    asset: ETH
+    confirmations_required: 3
+  - id: research-usdt-tron
+    provider: tron
+    address: "TReplaceMe"
+    asset: USDT
+    token_contract: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+    confirmations_required: 1
+
+logging:
+  level: INFO

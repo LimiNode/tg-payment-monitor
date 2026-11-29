@@ -1,0 +1,95 @@
+from __future__ import annotations
+
+import html
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+
+from aiogram import Bot, Dispatcher, Router
+from aiogram.filters import Command
+from aiogram.types import Message
+
+from .config import Settings
+from .models import IncomingTransaction
+from .monitor import PaymentMonitor
+
+
+def _money(value: Decimal, asset: str) -> str:
+    return f"{value:.8f} {asset}".rstrip("0").rstrip() if value else f"0 {asset}"
+
+
+class TelegramMonitor:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self.bot = Bot(settings.telegram_bot_token)
+        self.dispatcher = Dispatcher()
+        self.router = Router()
+        self.monitor = PaymentMonitor(settings, on_transaction=self.notify_transaction)
+        self._register_handlers()
+
+    def _authorized(self, message: Message) -> bool:
+        return bool(message.from_user and message.from_user.id in self.settings.telegram_admin_user_ids)
+
+    def _register_handlers(self) -> None:
+        @self.router.message(Command("balance"))
+        async def balance(message: Message):
+            if not self._authorized(message): return
+            snapshots = self.monitor.store.balances()
+            if not snapshots:
+                await message.answer("No balance data yet. Use /refresh.")
+                return
+            await message.answer("<b>Balances</b>\n" + "\n".join(f"{html.escape(item.wallet_id)}: <b>{_money(item.balance, item.asset)}</b>" for item in snapshots), parse_mode="HTML")
+
+        @self.router.message(Command("income"))
+        async def income(message: Message):
+            if not self._authorized(message): return
+            items = self.monitor.store.recent_transactions(20)
+            await message.answer("<b>Recent income</b>\n" + ("\n".join(f"{html.escape(item.asset)} +{_money(item.amount, item.asset)} · <code>{html.escape(item.tx_id[:16])}</code>" for item in items) or "No income recorded."), parse_mode="HTML")
+
+        @self.router.message(Command("today"))
+        async def today(message: Message):
+            if not self._authorized(message): return
+            start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+            items = self.monitor.store.transactions_since(start)
+            await message.answer("<b>Today</b>\n" + ("\n".join(f"{item.asset}: +{_money(item.amount, item.asset)}" for item in items) or "No income recorded today."), parse_mode="HTML")
+
+        @self.router.message(Command("month"))
+        async def month(message: Message):
+            if not self._authorized(message): return
+            now = datetime.now(timezone.utc)
+            start = (now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)).isoformat()
+            items = self.monitor.store.transactions_since(start)
+            totals: dict[str, Decimal] = {}
+            for item in items: totals[item.asset] = totals.get(item.asset, Decimal(0)) + item.amount
+            await message.answer("<b>This month</b>\n" + ("\n".join(f"{asset}: +{_money(value, asset)}" for asset, value in totals.items()) or "No income recorded this month."), parse_mode="HTML")
+
+        @self.router.message(Command("status"))
+        async def status(message: Message):
+            if not self._authorized(message): return
+            await message.answer(f"<b>{html.escape(self.settings.bot_name)}</b>\nMonitoring {len(self.settings.wallets)} configured wallet(s). Poll interval: {self.settings.poll_interval_seconds}s.", parse_mode="HTML")
+
+        @self.router.message(Command("refresh"))
+        async def refresh(message: Message):
+            if not self._authorized(message): return
+            found = await self.monitor.poll_once()
+            await message.answer(f"Refresh complete. New transactions: {len(found)}.")
+
+        @self.router.message(Command("start", "help"))
+        async def help_message(message: Message):
+            if not self._authorized(message): return
+            await message.answer("Commands: /balance, /income, /today, /month, /status, /refresh")
+
+        self.dispatcher.include_router(self.router)
+
+    async def notify_transaction(self, tx: IncomingTransaction) -> None:
+        text = f"● <b>New incoming payment</b>\n<b>{html.escape(tx.asset)}</b>\n<b>+{_money(tx.amount, tx.asset)}</b>\nWallet: {html.escape(tx.wallet_id)}\nConfirmations: {tx.confirmations}"
+        if tx.explorer_url: text += f"\n<a href=\"{html.escape(tx.explorer_url, quote=True)}\">Open transaction</a>"
+        await self.bot.send_message(self.settings.telegram_admin_chat_id, text, parse_mode="HTML", disable_web_page_preview=True)
+
+    async def run(self) -> None:
+        monitor_task = __import__("asyncio").create_task(self.monitor.run(), name="payment-monitor")
+        try:
+            await self.dispatcher.start_polling(self.bot, allowed_updates=["message"])
+        finally:
+            self.monitor.stop()
+            monitor_task.cancel()
+            await self.bot.session.close()

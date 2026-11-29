@@ -1,2 +1,81 @@
 # tg-payment-monitor
-Self-hosted Telegram bot for monitoring cryptocurrency wallets, donations, and payment services, with real-time notifications, balance tracking, and transaction history.
+
+Read-only self-hosted Telegram bot for monitoring cryptocurrency wallets,
+donations and payment services. It never stores seed phrases, spending keys,
+private keys or withdrawal credentials and cannot sign transactions.
+
+## Beta 0.1 scope
+
+- Bitcoin address balance and incoming transactions through mempool.space.
+- Ethereum native balance and incoming transactions through Etherscan API.
+- TRX and TRC-20 incoming transactions through TronGrid, filtered by the
+  configured token contract address.
+- SQLite transaction deduplication and balance snapshots.
+- Telegram `/balance`, `/income`, `/today`, `/month`, `/status` and `/refresh`
+  commands for the configured administrator allowlist.
+- YAML behavior configuration and `.env` secrets, suitable for independent
+  instances under systemd.
+
+Monero view-only wallets, DonationAlerts, DonateX, Patreon, Boosty, realtime
+webhooks and financial reports are roadmap items. The current implementation
+does not silently treat a balance change as income: it records concrete
+provider transactions only.
+
+## Quick start
+
+```sh
+python3.12 -m venv .venv
+. .venv/bin/activate
+pip install -e '.[test]'
+cp examples/config.example.yaml config.yaml
+cp examples/.env.example .env
+tg-payment-monitor --config config.yaml --env .env --check-config --allow-missing-secrets
+tg-payment-monitor --config config.yaml --env .env
+```
+
+Put only secrets and Telegram IDs in `.env`. Keep public wallet addresses and
+provider URLs in `config.yaml`. Replace every example address before starting.
+For Ethereum and TRON, fill the corresponding provider API key. API keys are
+not printed by config checks or logs.
+
+## Wallet configuration
+
+Each wallet has a stable local `id`, a provider, a public address and an asset.
+TRC-20 wallets must specify the exact token contract address; the token name is
+never used as an allowlist. `confirmations_required` controls when an incoming
+transaction is notified. A transaction is deduplicated by provider, asset,
+wallet and provider transaction ID.
+
+## Telegram security
+
+Only `TELEGRAM_ADMIN_USER_IDS` can use commands or receive notifications. The
+bot is monitoring-only. Do not give it a seed phrase, private key, view-spend
+key or exchange withdrawal token. The Monero view key is intentionally not
+implemented in this beta; a future view-only integration must protect it as a
+confidential credential.
+
+## Multiple instances and deployment
+
+Use one `.env`, YAML file and SQLite path per project. Run each instance under
+its own unprivileged system user and systemd service. A template unit can use
+`tg-payment-monitor@%i`, with code under `/opt/tg-payment-monitor`, config under
+`/etc/tg-payment-monitor/<instance>/` and state under
+`/var/lib/tg-payment-monitor/<instance>/`. See `docs/deployment.md`.
+
+## Known limits
+
+Provider APIs can be unavailable, rate-limited or eventually consistent. The
+bot logs provider failures and keeps the last successful balance; it does not
+invent a zero balance. Blockchain reorganizations and token decimals require
+provider-specific reconciliation beyond this first beta. No exactly-once
+Telegram notification guarantee is claimed across a network failure.
+
+## Development
+
+```sh
+pytest -q
+python -m compileall -q src tests
+```
+
+Tests use deterministic fake providers and never contact a blockchain or
+Telegram.
