@@ -74,6 +74,9 @@ class MonitorStore:
                     conn.execute(f"ALTER TABLE transactions ADD COLUMN {name} {definition}")
             conn.execute("UPDATE transactions SET occurred_at=COALESCE(occurred_at, observed_at), first_seen_at=COALESCE(first_seen_at, observed_at)")
             conn.execute("UPDATE transactions SET notification_state=CASE WHEN notified_at IS NOT NULL THEN 'sent' ELSE 'pending' END WHERE notification_state IS NULL OR notification_state=''")
+            # A process can stop after Telegram accepted a request but before
+            # SQLite records the outcome. Never replay that ambiguous attempt.
+            conn.execute("UPDATE transactions SET notification_state='uncertain' WHERE notification_state='sending' AND notified_at IS NULL")
 
     def _connect(self):
         conn = sqlite3.connect(self.path, timeout=10, isolation_level=None)

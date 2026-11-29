@@ -86,6 +86,21 @@ def test_uncertain_notification_is_not_replayed_automatically(tmp_path, monkeypa
     assert monitor.store.unnotified_transactions() == []
 
 
+def test_sending_notification_becomes_uncertain_after_restart(tmp_path):
+    path = tmp_path / "db.sqlite3"
+    store = MonitorStore(path)
+    now = datetime.now(timezone.utc)
+    tx = IncomingTransaction("wallet", "bitcoin", "BTC", "restart", Decimal("0.1"), 1, now)
+    assert store.record_transaction(tx)
+    store.mark_sending(tx.key)
+
+    reopened = MonitorStore(path)
+    assert reopened.uncertain_notifications() == 1
+    assert reopened.unnotified_transactions() == []
+    reopened.recover_uncertain(tx.key)
+    assert reopened.unnotified_transactions()[0].tx_id == "restart"
+
+
 def test_database_instance_lock_rejects_competing_process(tmp_path):
     first = InstanceLock(tmp_path / "monitor.sqlite3")
     second = InstanceLock(tmp_path / "monitor.sqlite3")
