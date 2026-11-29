@@ -38,10 +38,15 @@ class PaymentMonitor:
                             continue
                         if self.store.record_transaction(tx):
                             found.append(tx)
-                            if self.on_transaction:
-                                await self.on_transaction(tx)
                 except ProviderError:
                     logger.exception("Wallet provider failed: %s", wallet.id)
+            for tx in self.store.unnotified_transactions():
+                try:
+                    if self.on_transaction:
+                        await self.on_transaction(tx)
+                    self.store.mark_notified(tx.key)
+                except Exception:
+                    logger.exception("Telegram notification failed for %s", tx.key)
             return found
         finally:
             if own_client:

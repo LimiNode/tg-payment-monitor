@@ -43,5 +43,21 @@ def test_monitor_notifies_only_first_observation(tmp_path, monkeypatch):
     assert len(seen) == 1
 
 
+def test_failed_notification_remains_pending_for_next_poll(tmp_path, monkeypatch):
+    import tg_payment_monitor.monitor as module
+    monkeypatch.setattr(module, "provider_for", lambda settings, wallet, client: FakeProvider())
+    attempts = []
+    async def notify(tx):
+        attempts.append(tx)
+        if len(attempts) == 1:
+            raise RuntimeError("temporary Telegram failure")
+    monitor = PaymentMonitor(settings(tmp_path), on_transaction=notify)
+    async def run():
+        await monitor.poll_once()
+        await monitor.poll_once()
+    asyncio.run(run())
+    assert len(attempts) == 2
+
+
 async def _remember(items, value):
     items.append(value)

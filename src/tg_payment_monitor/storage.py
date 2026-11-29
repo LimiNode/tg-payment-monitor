@@ -47,6 +47,16 @@ class MonitorStore:
         with self._lock, self._connect() as conn:
             conn.execute("INSERT INTO balances VALUES (?, ?, ?, ?, ?) ON CONFLICT(wallet_id) DO UPDATE SET provider=excluded.provider, asset=excluded.asset, balance=excluded.balance, observed_at=excluded.observed_at", (snapshot.wallet_id, snapshot.provider, snapshot.asset, str(snapshot.balance), snapshot.observed_at.isoformat()))
 
+    def mark_notified(self, tx_key: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE transactions SET notified_at = datetime('now') WHERE tx_key = ?", (tx_key,))
+
+    def unnotified_transactions(self, limit: int = 100) -> list[IncomingTransaction]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT wallet_id, provider, asset, tx_id, amount, confirmations, observed_at, explorer_url, is_test FROM transactions WHERE notified_at IS NULL ORDER BY observed_at LIMIT ?", (int(limit),)).fetchall()
+        from datetime import datetime
+        return [IncomingTransaction(row[0], row[1], row[2], row[3], Decimal(row[4]), int(row[5]), datetime.fromisoformat(row[6]), row[7], bool(row[8])) for row in rows]
+
     def balances(self) -> list[WalletSnapshot]:
         with self._lock, self._connect() as conn:
             rows = conn.execute("SELECT wallet_id, provider, asset, balance, observed_at FROM balances ORDER BY wallet_id").fetchall()

@@ -59,8 +59,8 @@ class EthereumProvider(BaseProvider):
     async def read(self, wallet: Wallet) -> tuple[WalletSnapshot, list[IncomingTransaction]]:
         common = {"chainid": "1", "address": wallet.address, "apikey": self.api_key}
         balance_data = await self._get(self.base_url, params={**common, "module": "account", "action": "balance", "tag": "latest"})
-        if str(balance_data.get("status")) not in {"1", "0"}:
-            raise ProviderError("Etherscan balance response is invalid")
+        if str(balance_data.get("status")) != "1":
+            raise ProviderError("Etherscan balance response is unavailable")
         balance = Decimal(str(balance_data.get("result", "0"))) / Decimal(10**18)
         tx_data = await self._get(self.base_url, params={**common, "module": "account", "action": "txlist", "startblock": 0, "endblock": 99999999, "page": 1, "offset": 100, "sort": "desc"})
         now = datetime.now(timezone.utc)
