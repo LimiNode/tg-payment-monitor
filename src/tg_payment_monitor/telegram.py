@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import html
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -11,10 +12,14 @@ from aiogram.types import Message
 from .config import Settings
 from .models import IncomingTransaction
 from .monitor import PaymentMonitor
+from .storage import InstanceLock
 
 
 def _money(value: Decimal, asset: str) -> str:
-    return f"{value:.8f} {asset}".rstrip("0").rstrip() if value else f"0 {asset}"
+    number = format(value, "f")
+    if "." in number:
+        number = number.rstrip("0").rstrip(".")
+    return f"{number or '0'} {asset}"
 
 
 class TelegramMonitor:
@@ -24,6 +29,7 @@ class TelegramMonitor:
         self.dispatcher = Dispatcher()
         self.router = Router()
         self.monitor = PaymentMonitor(settings, on_transaction=self.notify_transaction)
+        self.lock = InstanceLock(settings.database_path)
         self._register_handlers()
 
     def _authorized(self, message: Message) -> bool:
@@ -65,7 +71,17 @@ class TelegramMonitor:
         @self.router.message(Command("status"))
         async def status(message: Message):
             if not self._authorized(message): return
-            await message.answer(f"<b>{html.escape(self.settings.bot_name)}</b>\nMonitoring {len(self.settings.wallets)} configured wallet(s). Poll interval: {self.settings.poll_interval_seconds}s.", parse_mode="HTML")
+            health = self.monitor.provider_health
+            lines = [f"<b>{html.escape(self.settings.bot_name)}</b>", f"Monitoring {len(self.settings.wallets)} configured wallet(s). Poll interval: {self.settings.poll_interval_seconds}s.", f"Uncertain notifications: {self.monitor.store.uncertain_notifications()}"]
+            for wallet in self.settings.wallets:
+                item = health.get(wallet.id)
+                if not item:
+                    lines.append(f"{html.escape(wallet.id)}: not polled")
+                elif item.get("ok"):
+                    lines.append(f"{html.escape(wallet.id)}: OK, last success {html.escape(str(item.get('last_success')))}")
+                else:
+                    lines.append(f"{html.escape(wallet.id)}: ERROR, {html.escape(str(item.get('error') or 'unknown'))}")
+            await message.answer("\n".join(lines), parse_mode="HTML")
 
         @self.router.message(Command("refresh"))
         async def refresh(message: Message):
@@ -73,10 +89,20 @@ class TelegramMonitor:
             found = await self.monitor.poll_once()
             await message.answer(f"Refresh complete. New transactions: {len(found)}.")
 
+        @self.router.message(Command("recover"))
+        async def recover(message: Message):
+            if not self._authorized(message): return
+            parts = (message.text or "").split(maxsplit=1)
+            if len(parts) != 2:
+                await message.answer("Usage: /recover PROVIDER:ASSET:WALLET:TX_ID[:EVENT_ID]")
+                return
+            self.monitor.store.recover_uncertain(parts[1].strip())
+            await message.answer("Recovery queued for the next poll.")
+
         @self.router.message(Command("start", "help"))
         async def help_message(message: Message):
             if not self._authorized(message): return
-            await message.answer("Commands: /balance, /income, /today, /month, /status, /refresh")
+            await message.answer("Commands: /balance, /income, /today, /month, /status, /refresh, /recover")
 
         self.dispatcher.include_router(self.router)
 
@@ -86,10 +112,25 @@ class TelegramMonitor:
         await self.bot.send_message(self.settings.telegram_admin_chat_id, text, parse_mode="HTML", disable_web_page_preview=True)
 
     async def run(self) -> None:
-        monitor_task = __import__("asyncio").create_task(self.monitor.run(), name="payment-monitor")
+        self.lock.acquire()
+        monitor_task = asyncio.create_task(self.monitor.run(), name="payment-monitor")
+        polling_task = asyncio.create_task(self.dispatcher.start_polling(self.bot, allowed_updates=["message"]), name="telegram-polling")
         try:
-            await self.dispatcher.start_polling(self.bot, allowed_updates=["message"])
+            done, pending = await asyncio.wait({monitor_task, polling_task}, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                if task.cancelled():
+                    continue
+                error = task.exception()
+                if error:
+                    raise error
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
         finally:
             self.monitor.stop()
-            monitor_task.cancel()
+            for task in (monitor_task, polling_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(monitor_task, polling_task, return_exceptions=True)
             await self.bot.session.close()
+            self.lock.release()
