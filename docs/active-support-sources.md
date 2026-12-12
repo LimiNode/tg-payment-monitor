@@ -46,6 +46,8 @@ row that disappears from an API.
   history adapter produces a confirmed receipt for accepted donation records
   and honours cancellation/refund status when the payload provides it. Verify
   actual test and refund representations before production.
+  The alert category and pagination fields follow the
+  [published client contract](https://github.com/StimulCross/donation-alerts/tree/main/packages/api/src/api/donations).
 - **Both donation providers**: if an authenticated response uses local
   timestamps with no UTC offset, confirm the timezone in the account/API
   documentation and set the matching IANA timezone for that provider. The

@@ -74,8 +74,10 @@ def test_donation_alerts_refresh_survives_restart_and_paginates(tmp_path):
         assert request.headers["Authorization"] == "Bearer new-access"
         history.append(page)
         row = {"id": page, "amount": "5.25", "currency": "USD", "created_at": "2026-12-01T00:00:00Z",
-               "message_type": "donation", "name": "donor-identifying-field", "message": "personal message"}
-        return httpx.Response(200, json={"data": [row, {**row, "id": 9, "is_test": True}],
+               "message_type": "text" if page == 1 else "audio", "name": "Donations",
+               "username": "donor-identifying-field", "message": "personal message"}
+        return httpx.Response(200, json={"data": [row, {**row, "id": 9, "is_test": True},
+                                                 {**row, "id": 8, "name": "Custom Alerts"}],
                                          "meta": {"current_page": page, "last_page": 2}})
 
     async def run():

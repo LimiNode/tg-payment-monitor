@@ -185,7 +185,8 @@ class DonationAlertsProvider(BaseProvider):
             if not isinstance(rows, list) or int(meta["current_page"]) != page:
                 raise ProviderError("DonationAlerts pagination did not advance")
             for row in rows:
-                if row.get("is_test") or row.get("message_type") != "donation":
+                # "name" is the alert category. "message_type" is text/audio.
+                if row.get("is_test") or row.get("name") != "Donations":
                     continue
                 if row.get("status") not in {None, "success", "confirmed", "cancelled", "refunded"}:
                     continue
