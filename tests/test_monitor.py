@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from types import SimpleNamespace
 
 from tg_payment_monitor.config import Settings, Wallet
 from tg_payment_monitor.models import IncomingTransaction, WalletSnapshot
@@ -18,7 +18,7 @@ def settings(tmp_path: Path) -> Settings:
 
 
 class FakeProvider:
-    async def read(self, wallet):
+    async def read(self, wallet, *, checkpoint=None):
         now = datetime.now(timezone.utc)
         return WalletSnapshot(wallet.id, wallet.provider, wallet.asset, Decimal("1.25"), now), [IncomingTransaction(wallet.id, wallet.provider, wallet.asset, "tx-1", Decimal("0.25"), 2, now)]
 
@@ -36,7 +36,7 @@ def test_monitor_notifies_only_first_observation(tmp_path, monkeypatch):
     import tg_payment_monitor.monitor as module
     monkeypatch.setattr(module, "provider_for", lambda settings, wallet, client: FakeProvider())
     seen = []
-    monitor = PaymentMonitor(settings(tmp_path), on_transaction=lambda tx: _remember(seen, tx))
+    monitor = PaymentMonitor(replace(settings(tmp_path), initial_sync_mode="backfill"), on_transaction=lambda tx: _remember(seen, tx))
     async def run():
         assert len(await monitor.poll_once()) == 1
         assert len(await monitor.poll_once()) == 0
@@ -52,7 +52,7 @@ def test_failed_notification_remains_pending_for_next_poll(tmp_path, monkeypatch
         attempts.append(tx)
         if len(attempts) == 1:
             raise RuntimeError("temporary Telegram failure")
-    monitor = PaymentMonitor(settings(tmp_path), on_transaction=notify)
+    monitor = PaymentMonitor(replace(settings(tmp_path), initial_sync_mode="backfill"), on_transaction=notify)
     async def run():
         await monitor.poll_once()
         await monitor.poll_once()
@@ -77,7 +77,7 @@ def test_uncertain_notification_is_not_replayed_automatically(tmp_path, monkeypa
     async def notify(tx):
         attempts.append(tx)
         raise TimeoutError("response lost")
-    monitor = PaymentMonitor(settings(tmp_path), on_transaction=notify)
+    monitor = PaymentMonitor(replace(settings(tmp_path), initial_sync_mode="backfill"), on_transaction=notify)
     async def run():
         await monitor.poll_once()
         await monitor.poll_once()
@@ -131,3 +131,116 @@ def test_store_migrates_legacy_observed_timestamp_schema(tmp_path):
 
 async def _remember(items, value):
     items.append(value)
+
+
+def test_baseline_suppresses_history_across_restart(tmp_path, monkeypatch):
+    import tg_payment_monitor.monitor as module
+    monkeypatch.setattr(module, "provider_for", lambda settings, wallet, client: FakeProvider())
+    seen = []
+    for _ in range(2):
+        monitor = PaymentMonitor(settings(tmp_path), on_transaction=lambda tx: _remember(seen, tx))
+        assert asyncio.run(monitor.poll_once()) == []
+        assert len(monitor.store.recent_transactions()) == 1
+    assert seen == []
+
+
+def test_legacy_cursor_only_notifies_receipts_after_last_poll(tmp_path, monkeypatch):
+    import tg_payment_monitor.monitor as module
+    before = datetime(2026, 12, 11, tzinfo=timezone.utc)
+    checkpoint = datetime(2026, 12, 12, tzinfo=timezone.utc)
+    after = datetime(2026, 12, 13, tzinfo=timezone.utc)
+
+    class FullRescan:
+        async def read(self, wallet, *, checkpoint=None):
+            assert checkpoint == "2026-12-12T00:00:00+00:00"
+            items = [IncomingTransaction(wallet.id, "bitcoin", "BTC", id, Decimal("1"), 3, at)
+                     for id, at in [("before", before), ("after", after)]]
+            return WalletSnapshot(wallet.id, "bitcoin", "BTC", Decimal("2"), after, "block:123"), items
+
+    monkeypatch.setattr(module, "provider_for", lambda settings, wallet, client: FullRescan())
+    monitor = PaymentMonitor(settings(tmp_path))
+    monitor.store.set_checkpoint("wallet", "bitcoin", checkpoint.isoformat())
+    assert [tx.tx_id for tx in asyncio.run(monitor.poll_once())] == ["after"]
+    assert [tx.tx_id for tx in monitor.store.unnotified_transactions()] == ["after"]
+    assert monitor.store.checkpoint("wallet") == "block:123"
+
+
+def test_refund_cancels_pending_delivery_and_excludes_amount_from_reports(tmp_path):
+    path = tmp_path / "ledger.sqlite3"
+    store = MonitorStore(path)
+    now = datetime(2026, 12, 12, tzinfo=timezone.utc)
+    snapshot = WalletSnapshot("donations", "donatepay", "RUB", Decimal("19.75"), now)
+    donation = IncomingTransaction("donations", "donatepay", "RUB", "10", Decimal("20.00"), 1, now,
+                                   net=Decimal("19.75"), fee=Decimal(".25"))
+    assert store.record_poll(snapshot, [donation], confirmations=1, baseline=False) == [donation]
+    reopened = MonitorStore(path)
+    assert reopened.unnotified_transactions()[0].net == Decimal("19.75")
+    assert reopened.record_poll(snapshot, [replace(donation, status="refunded")], confirmations=1, baseline=False) == []
+    assert reopened.record_poll(snapshot, [donation], confirmations=1, baseline=False) == []
+    assert reopened.unnotified_transactions() == []
+    assert reopened.transactions_since(now.isoformat()) == []
+    assert reopened.recent_transactions()[0].status == "refunded"
+
+
+def test_waiting_event_becomes_notifyable_without_collapsing_other_logs(tmp_path):
+    store = MonitorStore(tmp_path / "ledger.sqlite3")
+    now = datetime(2026, 12, 12, tzinfo=timezone.utc)
+    snapshot = WalletSnapshot("wallet", "ethereum", "USDT", Decimal("2"), now, "chain-cursor")
+    item = IncomingTransaction("wallet", "ethereum", "USDT", "hash", Decimal("1"), 1, now, event_id="0:log")
+    assert store.record_poll(snapshot, [item], confirmations=3, baseline=False) == []
+    assert store.transactions_since(now.isoformat()) == []
+    assert store.checkpoint("wallet") == "chain-cursor"
+    fresh = replace(item, confirmations=3)
+    other = replace(fresh, event_id="1")
+    assert store.record_poll(snapshot, [fresh, other], confirmations=3, baseline=False) == [fresh, other]
+    assert {tx.key for tx in store.unnotified_transactions()} == {fresh.key, other.key}
+
+
+def test_baseline_waits_for_confirmations_and_stays_silent(tmp_path):
+    store = MonitorStore(tmp_path / "ledger.sqlite3")
+    now = datetime(2026, 12, 12, tzinfo=timezone.utc)
+    snapshot = WalletSnapshot("wallet", "bitcoin", "BTC", Decimal("1"), now)
+    item = IncomingTransaction("wallet", "bitcoin", "BTC", "hash", Decimal("1"), 1, now)
+    assert store.record_poll(snapshot, [item], confirmations=3, baseline=True) == []
+    assert store.transactions_since(now.isoformat()) == []
+    assert store.record_poll(snapshot, [replace(item, confirmations=3)], confirmations=3, baseline=False) == []
+    assert len(store.transactions_since(now.isoformat())) == 1
+    assert store.unnotified_transactions() == []
+
+
+def test_legacy_token_row_matches_one_event_without_replaying_it(tmp_path):
+    store = MonitorStore(tmp_path / "ledger.sqlite3")
+    now = datetime(2026, 12, 12, tzinfo=timezone.utc)
+    snapshot = WalletSnapshot("wallet", "tron", "USDT", Decimal("8"), now)
+    old = IncomingTransaction("wallet", "tron", "USDT", "hash", Decimal("4"), 1, now)
+    store.record_transaction(old)
+    store.mark_notified(old.key)
+    one, two = replace(old, event_id="0"), replace(old, event_id="1")
+    assert store.record_poll(snapshot, [one, two], confirmations=1, baseline=False) == [two]
+    assert {item.key for item in store.recent_transactions()} == {one.key, two.key}
+
+
+def test_provider_failure_keeps_cursor_balance_and_secrets_out_of_logs(tmp_path, monkeypatch, caplog):
+    import tg_payment_monitor.monitor as module
+    from tg_payment_monitor.providers import ProviderError
+
+    class Unavailable:
+        async def read(self, wallet, *, checkpoint=None):
+            try:
+                raise ValueError("private-api-token")
+            except ValueError as exc:
+                raise ProviderError("Rate limited", status="rate_limited") from exc
+
+    monitor = PaymentMonitor(settings(tmp_path))
+    old = WalletSnapshot("wallet", "bitcoin", "BTC", Decimal("42"), datetime(2020, 1, 1, tzinfo=timezone.utc))
+    monitor.store.record_poll(old, [], confirmations=1, baseline=True)
+    monkeypatch.setattr(module, "provider_for", lambda settings, wallet, client: Unavailable())
+    async def run():
+        await monitor.poll_once()
+        await monitor.poll_once()
+    asyncio.run(run())
+    assert monitor.store.balances() == [old]
+    assert monitor.store.checkpoint("wallet") == old.observed_at.isoformat()
+    assert "private-api-token" not in caplog.text
+    assert caplog.text.count("Rate limited") == 1
+    assert monitor.provider_health["wallet"]["status"] == "rate_limited"

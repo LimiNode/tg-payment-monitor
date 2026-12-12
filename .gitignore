@@ -151,6 +151,8 @@ activemq-data/
 
 # Environments
 .env
+donationalerts-tokens.json
+config.yaml
 .envrc
 .venv
 data/

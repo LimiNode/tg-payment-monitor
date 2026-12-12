@@ -7,6 +7,7 @@ configuration directory per instance:
 /etc/tg-payment-monitor/liminode/config.yaml
 /etc/tg-payment-monitor/liminode/.env       # mode 0600
 /var/lib/tg-payment-monitor/liminode/monitor.sqlite3
+/var/lib/tg-payment-monitor/liminode/donationalerts-tokens.json # mode 0600
 ```
 
 Use a dedicated unprivileged user. Wallet addresses are public, but Telegram
@@ -20,3 +21,20 @@ polling runs from the same process.
 
 The bot is monitoring-only. Never add a seed phrase, spending key, private
 key, exchange withdrawal credential or Monero spend key to its configuration.
+
+To prepare a fresh instance, create the `tg-payment-liminode` system user,
+`/etc/tg-payment-monitor/liminode` and `/var/lib/tg-payment-monitor/liminode`,
+grant the user read access to its configuration and exclusive write access to
+its state, and create a Python 3.12 virtual environment in
+`/opt/tg-payment-monitor/.venv`. Install from the exact reviewed commit with
+`/opt/tg-payment-monitor/.venv/bin/python -m pip install /path/to/checkout`.
+Use an independent Telegram bot token for this instance.
+
+After review, use `--check-config` and the [read-only provider check](active-support-sources.md).
+The unit in `deploy/systemd/tg-payment-monitor@.service` runs the service with
+no public port. Install and start `tg-payment-monitor@liminode.service` only
+after accepting the candidate and choosing the configured sources. When
+upgrading, take a SQLite backup and retain the prior package. If rollback
+requires restoring SQLite, preserve the current database and review queued and
+sent events before replaying: an older backup cannot reflect deliveries after
+the backup.

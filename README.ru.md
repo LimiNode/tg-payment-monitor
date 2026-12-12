@@ -4,7 +4,11 @@
 платёжных источников. Бот не содержит seed-фраз, приватных ключей, функций
 вывода средств или подписи транзакций.
 
-Первая версия поддерживает polling-адаптеры Bitcoin через mempool.space,
-Ethereum через Etherscan API и TRON/TRC-20 через TronGrid. Monero view-only,
-DonationAlerts, DonateX, Patreon и realtime/webhook-провайдеры находятся в
-roadmap и не выдаются за реализованные интеграции.
+Бот опрашивает Bitcoin через mempool.space, ETH и токены USDT и USDC в
+Ethereum через Etherscan, TRX и USDT в TRON через TronGrid. Для DonatePay.ru
+и DonationAlerts добавлены адаптеры истории. Их необходимо квалифицировать
+с учётными данными владельца. Monero выделен в отдельный этап с кошельком
+только для просмотра.
+
+[Инструкции по настройке и проверке источников](docs/active-support-sources.md)
+описывают требуемые ключи, ограничения истории и запуск проверки без Telegram.

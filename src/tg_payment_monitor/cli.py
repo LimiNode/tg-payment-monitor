@@ -13,7 +13,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Run one read-only Telegram payment monitor")
     parser.add_argument("--config", default="config.yaml")
     parser.add_argument("--env", "--env-file", dest="env_path")
-    parser.add_argument("--check-config", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--check-config", action="store_true")
+    modes.add_argument("--check-sources", action="store_true", help="Read configured providers without SQLite or Telegram")
     parser.add_argument("--allow-missing-secrets", action="store_true")
     args = parser.parse_args(argv)
     try:
@@ -23,14 +25,51 @@ def main(argv: Sequence[str] | None = None) -> None:
     missing = settings.missing_secrets()
     if args.allow_missing_secrets and not args.check_config:
         parser.error("--allow-missing-secrets requires --check-config")
-    if missing and not args.allow_missing_secrets:
-        raise SystemExit("Missing required settings: " + ", ".join(missing))
+    required = () if args.check_sources else missing if args.check_config else settings.missing_telegram_settings()
+    if required and not args.allow_missing_secrets:
+        raise SystemExit("Missing required settings: " + ", ".join(required))
     if args.check_config:
         print(f"Configuration structure OK for {settings.instance_name}")
         if missing: print("Still required before startup: " + ", ".join(missing))
         return
     logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    # HTTP client request logs can include query-string API credentials.
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+    if args.check_sources:
+        if not asyncio.run(_check_sources(settings)):
+            raise SystemExit(1)
+        return
     asyncio.run(TelegramMonitor(settings).run())
+
+
+async def _check_sources(settings: Settings) -> bool:
+    import httpx
+
+    from .monitor import source_for
+    from .providers import ProviderError
+
+    ok = True
+    async with httpx.AsyncClient(timeout=settings.request_timeout_seconds) as client:
+        for wallet in settings.wallets:
+            if not wallet.enabled:
+                print(f"{wallet.id}: disabled")
+                continue
+            if settings.missing_provider_settings(wallet):
+                print(f"{wallet.id}: not configured")
+                ok = False
+                continue
+            try:
+                _, items = await source_for(settings, wallet, client).read(wallet)
+            except ProviderError as exc:
+                print(f"{wallet.id}: {exc.status.replace('_', ' ')}")
+                ok = False
+            except Exception:
+                print(f"{wallet.id}: invalid provider response")
+                ok = False
+            else:
+                print(f"{wallet.id}: read succeeded ({len(items)} operations)")
+    return ok
 
 
 if __name__ == "__main__": main()

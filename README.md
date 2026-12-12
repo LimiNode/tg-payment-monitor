@@ -4,22 +4,22 @@ Read-only self-hosted Telegram bot for monitoring cryptocurrency wallets,
 donations and payment services. It never stores seed phrases, spending keys,
 private keys or withdrawal credentials and cannot sign transactions.
 
-## Beta 0.1 scope
+## Supported sources
 
 - Bitcoin address balance and incoming transactions through mempool.space.
-- Ethereum native balance and incoming transactions through Etherscan API.
+- Ethereum native balance and incoming transfers, and ERC-20 USDT/USDC via Etherscan.
 - TRX and TRC-20 incoming transactions through TronGrid, filtered by the
   configured token contract address.
 - SQLite transaction deduplication and balance snapshots.
+- DonatePay.ru and DonationAlerts history adapters for the published support options.
 - Telegram `/balance`, `/income`, `/today`, `/month`, `/status` and `/refresh`
   commands for the configured administrator allowlist.
 - YAML behavior configuration and `.env` secrets, suitable for independent
   instances under systemd.
 
-Monero view-only wallets, DonationAlerts, DonateX, Patreon, Boosty, realtime
-webhooks and financial reports are roadmap items. The current implementation
-does not silently treat a balance change as income: it records concrete
-provider transactions only.
+See [source setup and qualification](docs/active-support-sources.md) for API
+credentials, authenticated checks still needed and the deferred Monero
+watch-only stage. Accounting uses provider transactions and movement events.
 
 ## Quick start
 
@@ -48,9 +48,9 @@ wallet, transaction ID and token event index where available. Stored
 `occurred_at` comes from the provider; `first_seen_at` records discovery by
 this instance.
 
-Set `sync.initial_mode: baseline` on a first run to record existing history
-without notifying old payments. `resume` is the normal mode after a checkpoint
-exists; `backfill` is reserved for an explicit historical import policy.
+The default `sync.initial_mode: resume` silently records existing history
+on first contact with a source and resumes when a checkpoint exists.
+`backfill` can notify for historical receipts and requires explicit review.
 
 ## Telegram security
 

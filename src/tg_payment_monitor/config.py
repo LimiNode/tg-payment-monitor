@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
 
@@ -13,6 +13,9 @@ class ConfigError(ValueError):
     pass
 
 
+DONATION_PROVIDERS = {"donatepay", "donationalerts"}
+
+
 @dataclass(frozen=True, slots=True)
 class Wallet:
     id: str
@@ -22,13 +25,14 @@ class Wallet:
     token_contract: str | None = None
     confirmations_required: int = 1
     enabled: bool = True
+    token_decimals: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class Settings:
     instance_name: str
     bot_name: str
-    telegram_bot_token: str
+    telegram_bot_token: str = field(repr=False)
     telegram_admin_chat_id: int
     telegram_admin_user_ids: tuple[int, ...]
     database_path: str
@@ -37,11 +41,17 @@ class Settings:
     wallets: tuple[Wallet, ...]
     bitcoin_api_url: str
     ethereum_api_url: str
-    ethereum_api_key: str
+    ethereum_api_key: str = field(repr=False)
     tron_api_url: str
-    tron_api_key: str
+    tron_api_key: str = field(repr=False)
     log_level: str = "INFO"
     initial_sync_mode: str = "resume"
+    donatepay_token: str = field(default="", repr=False)
+    donatepay_timezone: str = ""
+    donationalerts_client_id: str = ""
+    donationalerts_client_secret: str = field(default="", repr=False)
+    donationalerts_token_file: Path | None = None
+    donationalerts_timezone: str = ""
 
     @classmethod
     def from_files(cls, config_path: str | Path, env_path: str | Path | None = None, *, environ: Mapping[str, str] | None = None) -> "Settings":
@@ -93,20 +103,33 @@ class Settings:
         wallets: list[Wallet] = []
         wallet_ids: set[str] = set()
         for raw in data.get("wallets", []):
-            if not isinstance(raw, dict) or not all(key in raw for key in ("id", "provider", "address")):
-                raise ConfigError("Each wallet needs id, provider and address")
+            if not isinstance(raw, dict) or not {"id", "provider"} <= raw.keys():
+                raise ConfigError("Each source needs id and provider")
             try:
                 confirmations = int(raw.get("confirmations_required", 1))
             except (TypeError, ValueError) as exc:
                 raise ConfigError("confirmations_required must be an integer") from exc
             wallet_id = str(raw["id"]).strip()
             provider = str(raw["provider"]).lower().strip()
-            if provider not in {"bitcoin", "ethereum", "tron"}:
-                raise ConfigError(f"Unsupported wallet provider: {provider}")
-            if confirmations < 0 or not wallet_id or wallet_id in wallet_ids or not str(raw["address"]).strip():
-                raise ConfigError("Wallet id/address and confirmation count are invalid")
+            if provider not in {"bitcoin", "ethereum", "tron"} | DONATION_PROVIDERS:
+                raise ConfigError("Unsupported source provider")
+            address = str(raw.get("address") or "").strip()
+            if confirmations < 0 or not wallet_id or ":" in wallet_id or wallet_id in wallet_ids:
+                raise ConfigError("Source id or confirmation count is invalid")
+            if provider not in DONATION_PROVIDERS and not address:
+                raise ConfigError("Each chain source needs an address")
+            if provider in DONATION_PROVIDERS and any(item.provider == provider for item in wallets):
+                raise ConfigError("Only one account per donation provider is supported per instance")
+            asset = str(raw.get("asset", "native")).strip()
+            contract = raw.get("token_contract")
+            decimals = raw.get("token_decimals")
+            if decimals is not None and (type(decimals) is not int or not 0 <= decimals <= 36):
+                raise ConfigError("token_decimals must be an integer from 0 to 36")
+            if provider in {"ethereum", "tron"} and asset.upper() not in {"NATIVE", "ETH" if provider == "ethereum" else "TRX"} and not contract:
+                raise ConfigError("Token sources need an exact token_contract")
             wallet_ids.add(wallet_id)
-            wallets.append(Wallet(id=wallet_id, provider=provider, address=str(raw["address"]), asset=str(raw.get("asset", "native")), token_contract=raw.get("token_contract"), confirmations_required=confirmations, enabled=bool(raw.get("enabled", True))))
+            wallets.append(Wallet(wallet_id, provider, address, asset,
+                                  contract, confirmations, bool(raw.get("enabled", True)), decimals))
         if not wallets:
             raise ConfigError("At least one wallet is required")
         database = Path(str(storage.get("database", "data/monitor.sqlite3"))).expanduser()
@@ -121,19 +144,48 @@ class Settings:
         initial_sync_mode = str(sync.get("initial_mode", "resume")).lower()
         if initial_sync_mode not in {"baseline", "backfill", "resume"}:
             raise ConfigError("sync.initial_mode must be baseline, backfill or resume")
+        donatepay = providers.get("donatepay", {}) or {}
+        alerts = providers.get("donationalerts", {}) or {}
+        token_file = alerts.get("token_file")
+        if token_file:
+            token_file = (base / Path(token_file).expanduser()).resolve()
         return cls(
             instance_name=str(instance.get("name", "payment-monitor")), bot_name=str(bot.get("name", "LimiNode Treasury")), telegram_bot_token=token,
             telegram_admin_chat_id=chat_id, telegram_admin_user_ids=admin_ids, database_path=str(database), poll_interval_seconds=interval,
             request_timeout_seconds=timeout, wallets=tuple(wallets), bitcoin_api_url=str(providers.get("bitcoin", {}).get("api_url", "https://mempool.space/api")),
             ethereum_api_url=str(providers.get("ethereum", {}).get("api_url", "https://api.etherscan.io/v2/api")), ethereum_api_key=env.get("ETHEREUM_API_KEY", "").strip(),
             tron_api_url=str(providers.get("tron", {}).get("api_url", "https://api.trongrid.io")), tron_api_key=env.get("TRON_API_KEY", "").strip(), log_level=str(data.get("logging", {}).get("level", "INFO")).upper(), initial_sync_mode=initial_sync_mode,
+            donatepay_token=env.get("DONATEPAY_TOKEN", "").strip(), donatepay_timezone=str(donatepay.get("timezone", "")),
+            donationalerts_client_id=env.get("DONATIONALERTS_CLIENT_ID", "").strip(),
+            donationalerts_client_secret=env.get("DONATIONALERTS_CLIENT_SECRET", "").strip(),
+            donationalerts_token_file=token_file, donationalerts_timezone=str(alerts.get("timezone", "")),
         )
 
     def missing_secrets(self) -> tuple[str, ...]:
+        missing = list(self.missing_telegram_settings())
+        for wallet in self.wallets:
+            if wallet.enabled:
+                missing.extend(self.missing_provider_settings(wallet))
+        return tuple(dict.fromkeys(missing))
+
+    def missing_telegram_settings(self) -> tuple[str, ...]:
         missing = []
         if not self.telegram_bot_token: missing.append("TELEGRAM_BOT_TOKEN")
         if not self.telegram_admin_chat_id: missing.append("TELEGRAM_ADMIN_CHAT_ID")
         if not self.telegram_admin_user_ids: missing.append("TELEGRAM_ADMIN_USER_IDS")
-        if any(w.provider == "ethereum" for w in self.wallets) and not self.ethereum_api_key: missing.append("ETHEREUM_API_KEY")
-        if any(w.provider == "tron" for w in self.wallets) and not self.tron_api_key: missing.append("TRON_API_KEY")
         return tuple(missing)
+
+    def missing_provider_settings(self, wallet: Wallet) -> tuple[str, ...]:
+        required = {
+            "ethereum": {"ETHEREUM_API_KEY": self.ethereum_api_key},
+            "tron": {"TRON_API_KEY": self.tron_api_key},
+            "donatepay": {"DONATEPAY_TOKEN": self.donatepay_token},
+            "donationalerts": {
+                "DONATIONALERTS_CLIENT_ID": self.donationalerts_client_id,
+                "DONATIONALERTS_CLIENT_SECRET": self.donationalerts_client_secret,
+                "providers.donationalerts.token_file": (
+                    self.donationalerts_token_file and self.donationalerts_token_file.is_file()
+                ),
+            },
+        }
+        return tuple(name for name, value in required.get(wallet.provider, {}).items() if not value)
