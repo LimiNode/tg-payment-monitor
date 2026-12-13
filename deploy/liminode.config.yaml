@@ -1,0 +1,76 @@
+# Public support addresses from liminode-ops donations.mjs.
+# Enable authenticated sources through liminode-treasury-setup after entering their keys.
+instance:
+  name: liminode
+bot:
+  name: LimiNode Treasury
+telegram:
+  admin_chat_id: 0
+  admin_user_ids: []
+polling:
+  interval_seconds: 120
+  request_timeout_seconds: 20
+sync:
+  initial_mode: baseline
+storage:
+  database: /var/lib/tg-payment-monitor/liminode/monitor.sqlite3
+providers:
+  bitcoin:
+    api_url: https://mempool.space/api
+  ethereum:
+    api_url: https://api.etherscan.io/v2/api
+  tron:
+    api_url: https://api.trongrid.io
+  donatepay: {}
+  donationalerts:
+    token_file: /var/lib/tg-payment-monitor/liminode/donationalerts-tokens.json
+wallets:
+  - id: liminode-btc
+    provider: bitcoin
+    address: bc1qcsszmn5j9up53ewkwt83qpxdfw34vx2myw9sjg
+    asset: BTC
+    confirmations_required: 3
+  - id: liminode-eth
+    provider: ethereum
+    address: "0x3f6673fa5a1a9467CE5829096ba786fD34694f56"
+    asset: ETH
+    confirmations_required: 12
+    enabled: false
+  - id: liminode-usdt-erc20
+    provider: ethereum
+    address: "0x3f6673fa5a1a9467CE5829096ba786fD34694f56"
+    asset: USDT
+    token_contract: "0xdac17f958d2ee523a2206206994597c13d831ec7"
+    token_decimals: 6
+    confirmations_required: 12
+    enabled: false
+  - id: liminode-usdc-erc20
+    provider: ethereum
+    address: "0x3f6673fa5a1a9467CE5829096ba786fD34694f56"
+    asset: USDC
+    token_contract: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+    token_decimals: 6
+    confirmations_required: 12
+    enabled: false
+  - id: liminode-trx
+    provider: tron
+    address: TTdNRxAVxzJmKaECMm86xZ42fmCbS9XVTt
+    asset: TRX
+    confirmations_required: 20
+    enabled: false
+  - id: liminode-usdt-trc20
+    provider: tron
+    address: TTdNRxAVxzJmKaECMm86xZ42fmCbS9XVTt
+    asset: USDT
+    token_contract: TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t
+    token_decimals: 6
+    confirmations_required: 20
+    enabled: false
+  - id: liminode-donatepay
+    provider: donatepay
+    enabled: false
+  - id: liminode-donationalerts
+    provider: donationalerts
+    enabled: false
+logging:
+  level: INFO

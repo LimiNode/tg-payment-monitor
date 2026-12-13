@@ -15,6 +15,53 @@ PR #1 отдельно не развёртывается. После приём�
 пользователю сервиса. Файл окружения и файл OAuth-токенов должны иметь права 0600.
 Шаблон окружения находится в `examples/.env.example`.
 
+### Команды на подготовленном VPS
+
+Подключитесь в интерактивном PowerShell-сеансе:
+
+```powershell
+ssh -i "$env:USERPROFILE\.ssh\liminode_core_02" root@liminode.duckdns.org
+```
+
+Для ввода каждого ключа запустите соответствующий помощник. Он читает секреты
+скрыто и сохраняет их в .env с правами 0600:
+
+```sh
+liminode-treasury-setup telegram
+liminode-treasury-setup etherscan
+liminode-treasury-setup trongrid
+liminode-treasury-setup donatepay
+liminode-treasury-setup donationalerts
+```
+
+Источники можно настраивать постепенно. Telegram-помощник проверяет имя бота
+через getMe и предлагает отправить одноразовую команду в его личный диалог.
+По ней он получает ID владельца без сторонних Telegram-ботов и без вывода
+истории сообщений. Секреты и содержимое ответов API в вывод не попадают.
+Для DonationAlerts зарегистрируйте redirect URI, принятый кабинетом, и
+передайте его помощнику. Для loopback URI браузер может показать ошибку
+соединения после авторизации: скопируйте полный конечный URL из адресной строки
+в скрытый запрос помощника. State и точный callback проверяются до обмена code.
+Публичный веб-сервер для OAuth не устанавливается.
+
+Помощник включает соответствующий источник в YAML после сохранения ключа.
+Сервис остаётся выключенным. При offset-less датах DonatePay/DonationAlerts
+потребуется указать подтверждённую timezone через редактор config.yaml.
+
+После каждого подключённого источника можно выполнить:
+
+```sh
+sudo -u tg-payment-liminode /opt/tg-payment-monitor/.venv/bin/tg-payment-monitor --config /etc/tg-payment-monitor/liminode/config.yaml --env /etc/tg-payment-monitor/liminode/.env --check-config
+sudo -u tg-payment-liminode /opt/tg-payment-monitor/.venv/bin/tg-payment-monitor --config /etc/tg-payment-monitor/liminode/config.yaml --env /etc/tg-payment-monitor/liminode/.env --check-sources
+```
+
+Начальный YAML включает BTC. Аутентифицированные источники ожидают своих
+ключей. Для подготовленного экземпляра выбраны 120 секунд между опросами и
+порог 3 блока для BTC, 12 для Ethereum, 20 для TRON с проверкой solidified
+истории. Эти параметры можно согласовать перед запуском. Код и зависимости
+устанавливаются из точного коммита, а версия зависимостей сохраняется в
+`/opt/tg-payment-monitor/installed-requirements.txt`.
+
 1. **Telegram.** В официальном @BotFather создайте отдельного бота командой
    `/newbot`. В защищённом редакторе окружения задайте `TELEGRAM_BOT_TOKEN`.
    Отправьте этому боту `/start` из личного аккаунта. Пока монитор не запущен,
