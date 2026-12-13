@@ -159,3 +159,28 @@ pending. Отменённые и возвращённые операции во�
   ожидают настройки учётных данных владельцем.
 - XMR остаётся отдельной квалификацией watch-only кошелька, хранения view key,
   поддержки subaddress и доступных ресурсов VPS.
+
+## Снимок настройки владельца · 13.12.2026
+
+На LimiNode Core 01 настроены отдельный Telegram-бот, Etherscan, TronGrid,
+DonatePay и DonationAlerts. Токены и ключи в репозитории и журнале не
+сохраняются. Systemd-экземпляр остаётся `disabled/inactive`, уведомления
+не отправлялись.
+
+Последний read-only запуск `--check-sources` дал следующие результаты:
+
+| Источник | Результат |
+| --- | --- |
+| BTC | read succeeded, 0 новых операций |
+| Ethereum native | rate limited |
+| USDT ERC-20 | read succeeded, 0 новых операций |
+| USDC ERC-20 | read succeeded, 0 новых операций |
+| TRX | rate limited |
+| USDT TRC-20 | rate limited |
+| DonatePay | read succeeded, 0 новых операций |
+| DonationAlerts | read succeeded, 0 новых операций |
+
+Rate limit означает ограничение запроса провайдером в момент проверки. Это не
+подтверждает наличие или отсутствие новых поступлений. Перед включением
+службы повторить проверку после окна ограничения, затем сверить представительные
+операции с кабинетами Etherscan, TronGrid, DonatePay и DonationAlerts.
