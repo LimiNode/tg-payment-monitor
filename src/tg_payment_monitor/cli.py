@@ -4,6 +4,8 @@ import argparse
 import asyncio
 import logging
 from collections.abc import Sequence
+from math import ceil
+from time import monotonic
 
 from .config import ConfigError, Settings
 from .telegram import TelegramMonitor
@@ -50,6 +52,7 @@ async def _check_sources(settings: Settings) -> bool:
     from .providers import ProviderError
 
     ok = True
+    limited_until: dict[str, float] = {}
     async with httpx.AsyncClient(timeout=settings.request_timeout_seconds) as client:
         for wallet in settings.wallets:
             if not wallet.enabled:
@@ -59,10 +62,17 @@ async def _check_sources(settings: Settings) -> bool:
                 print(f"{wallet.id}: not configured")
                 ok = False
                 continue
+            remaining = max(0, ceil(limited_until.get(wallet.provider, 0.0) - monotonic()))
+            if remaining:
+                print(f"{wallet.id}: provider cooldown active ({remaining}s)")
+                ok = False
+                continue
             try:
                 _, items = await source_for(settings, wallet, client).read(wallet)
             except ProviderError as exc:
                 print(f"{wallet.id}: {exc.status.replace('_', ' ')}")
+                if exc.status == "rate_limited":
+                    limited_until[wallet.provider] = monotonic() + max(settings.poll_interval_seconds, exc.retry_after or 0)
                 ok = False
             except Exception:
                 print(f"{wallet.id}: invalid provider response")

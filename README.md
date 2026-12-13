@@ -85,7 +85,19 @@ guarantee is claimed across a network failure. `/balance` marks snapshots older
 than two poll intervals as `STALE`; `/status` retains the last successful poll
 while a provider is rate-limited or unavailable. `/refresh` reports partial
 results and refuses an overlapping cycle. TronGrid requests are paced in the
-adapter, but provider limits can still require a later retry.
+adapter, but provider limits can still require a later retry. `/health` uses
+monotonic heartbeat timestamps: a running cycle is allowed up to the larger of
+two poll intervals or six request timeouts per enabled source; an idle monitor
+is unhealthy after two poll intervals without a completed cycle (minimum 60s
+for either threshold). A cycle error remains unhealthy until a successful
+cycle completes; unknown SQLite queue counts are shown as `N/A`. Scheduled
+polls skip a busy manual refresh and continue at the next interval.
+
+Qualify all enabled sources before the first start. A source's first successful
+scan silently imports history even after a prolonged initial outage; that
+baseline and its operation count are logged for reconciliation. Do not treat
+an unavailable source as having no receipts. `--check-sources` honours
+per-provider cooldown in its own run and makes no automatic retries.
 
 ## Development
 

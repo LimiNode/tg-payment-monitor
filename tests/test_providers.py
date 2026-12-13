@@ -12,6 +12,32 @@ from tg_payment_monitor.config import Wallet
 from tg_payment_monitor.providers import BitcoinProvider, EthereumProvider, ProviderError, TronProvider, _tron_address
 
 
+@pytest.mark.parametrize("provider_class", [EthereumProvider, TronProvider])
+def test_provider_pacing_is_shared_across_sources_on_one_client(monkeypatch, provider_class):
+    import tg_payment_monitor.providers as module
+    clock = [1000.0]
+    observed = []
+    monkeypatch.setattr(module, "monotonic", lambda: clock[0])
+    async def sleep(seconds):
+        clock[0] += seconds
+    monkeypatch.setattr(module.asyncio, "sleep", sleep)
+    def handle(request):
+        observed.append(clock[0])
+        return httpx.Response(200, json={"status": "1", "result": "0"})
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            for _ in range(3):
+                provider = provider_class(client, "https://fixture.example", "fixture")
+                if provider_class is EthereumProvider:
+                    await provider._query("account", "balance")
+                else:
+                    await provider._get("https://fixture.example")
+    asyncio.run(run())
+    gaps = [b - a for a, b in zip(observed, observed[1:])]
+    assert len(gaps) == 2
+    assert all(gap == pytest.approx(provider_class.MIN_REQUEST_INTERVAL) for gap in gaps)
+
+
 BTC_ADDRESS = "bc1qtest"
 ETH_ADDRESS = "0x" + "1" * 40
 ETH_SENDER = "0x" + "2" * 40

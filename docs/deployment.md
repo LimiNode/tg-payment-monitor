@@ -35,6 +35,22 @@ for read-only diagnostics:
 * `/refresh` runs one serialized read-only poll and reports partial results;
   an overlapping request is refused.
 
+`/health` treats a cycle still running within the configured request budget as
+healthy, reports `STARTING` before the first completed cycle, and reports
+`UNHEALTHY` after the larger of two poll intervals or six request timeouts per
+enabled source. A completed cycle that is older than two poll intervals is
+also unhealthy. The age calculation uses a monotonic clock and is not affected
+by wall-clock adjustments.
+
+Both thresholds have a minimum of 60 seconds. With 8 enabled sources, a 120s
+poll interval and a 15s request timeout, a full cycle may run for 720s; an idle
+monitor must finish another cycle within 240s. These are diagnostic deadlines,
+not API timeouts or automatic restarts. A large paginated initial history may
+exceed the budget; investigate it and finish baseline qualification before
+accepting the instance. A cycle error keeps health `UNHEALTHY` until a later
+cycle completes successfully. SQLite failures return unknown queue counts as
+`N/A`, never as zero.
+
 The command menu is registered through Telegram Bot API at startup. If that
 registration fails, the service continues and the commands remain available
 by name. Do not start the unit merely to test these commands before the owner
@@ -58,3 +74,32 @@ upgrading, take a SQLite backup and retain the prior package. If rollback
 requires restoring SQLite, preserve the current database and review queued and
 sent events before replaying: an older backup cannot reflect deliveries after
 the backup.
+
+## systemd operations
+
+Use the following commands only after the owner accepts the candidate. Keep
+the unit disabled and inactive during qualification:
+
+```sh
+sudo systemctl start tg-payment-monitor@liminode.service
+sudo systemctl stop tg-payment-monitor@liminode.service
+sudo systemctl restart tg-payment-monitor@liminode.service
+sudo systemctl status --no-pager tg-payment-monitor@liminode.service
+sudo systemctl show tg-payment-monitor@liminode.service -p ActiveState -p UnitFileState -p NRestarts
+sudo journalctl -u tg-payment-monitor@liminode.service --since '30 minutes ago' --no-pager
+```
+
+`start` does not enable boot startup. Enable it only after the controlled start
+and private-chat acceptance. The application supervises both the monitor and
+Telegram polling tasks; an unexpected fatal task failure stops its peer and
+systemd can restart the process. An overlapping manual refresh is expected and
+does not stop either task.
+
+Before enabling notifications, qualify every enabled source. A source without
+a persisted checkpoint will establish a silent baseline on its first success,
+even if that success occurs days later. The log explicitly records this event
+and the imported operation count. Check that history privately against the
+provider account; do not assume there were no receipts while it was down.
+If a source cannot be qualified, obtain an explicit owner decision to exclude
+it, record the exclusion and reconcile that interval before connecting it.
+Do not delete SQLite or OAuth state to retry a provider error.

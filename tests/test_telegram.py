@@ -1,8 +1,9 @@
 import asyncio
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -147,6 +148,133 @@ def test_health_reports_starting_without_provider_requests(tmp_path):
     asyncio.run(run())
 
 
+def test_health_marks_stale_poll_heartbeat_unhealthy(tmp_path):
+    bot = monitor(tmp_path)
+    payment = PaymentMonitor(bot.settings, store=MonitorStore(tmp_path / "heartbeat.sqlite3"))
+    old = datetime.now(timezone.utc) - timedelta(seconds=payment.heartbeat_timeout_seconds + 1)
+    payment.last_poll_started_at = old
+    payment.last_poll_finished_at = old
+    payment._poll_started_monotonic = payment._started_monotonic - payment.heartbeat_timeout_seconds - 1
+    payment._poll_finished_monotonic = payment._started_monotonic - payment.heartbeat_timeout_seconds - 1
+    bot.monitor = payment
+
+    async def run():
+        try:
+            message = PrivateMessage("/health")
+            await callback(bot, "health")(message)
+            assert "Service: UNHEALTHY" in message.answers[0][0]
+            assert "heartbeat: UNHEALTHY" in message.answers[0][0]
+        finally:
+            await bot.bot.session.close()
+    asyncio.run(run())
+
+
+def test_health_returns_na_when_sqlite_queue_queries_fail(tmp_path):
+    bot = monitor(tmp_path)
+    payment = PaymentMonitor(bot.settings, store=MonitorStore(tmp_path / "broken.sqlite3"))
+
+    class BrokenStore:
+        def healthcheck(self):
+            raise OSError("database unavailable")
+        def pending_notifications(self):
+            raise OSError("database unavailable")
+        def uncertain_notifications(self):
+            raise OSError("database unavailable")
+
+    payment.store = BrokenStore()
+    bot.monitor = payment
+
+    async def run():
+        try:
+            message = PrivateMessage("/health")
+            await callback(bot, "health")(message)
+            assert "SQLite: FAILED" in message.answers[0][0]
+            assert "Pending notifications: N/A" in message.answers[0][0]
+            assert "Uncertain delivery: N/A" in message.answers[0][0]
+            assert "Service: UNHEALTHY" in message.answers[0][0]
+        finally:
+            await bot.bot.session.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failure", ["pending_notifications", "uncertain_notifications"])
+def test_health_catches_queue_failure_after_successful_sqlite_probe(tmp_path, monkeypatch, failure):
+    bot = monitor(tmp_path)
+    payment = PaymentMonitor(bot.settings)
+    def broken():
+        raise OSError("private database details")
+    monkeypatch.setattr(payment.store, failure, broken)
+    bot.monitor = payment
+
+    async def run():
+        try:
+            message = PrivateMessage("/health")
+            await callback(bot, "health")(message)
+            text = message.answers[0][0]
+            assert "Service: UNHEALTHY" in text
+            assert "SQLite: FAILED" in text
+            assert "Pending notifications: N/A" in text
+            assert "Uncertain delivery: N/A" in text
+            assert "private database details" not in text
+        finally:
+            await bot.bot.session.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("scenario", "expected"), [
+    ("healthy", "HEALTHY"), ("degraded", "DEGRADED"),
+    ("first_hang", "UNHEALTHY"), ("later_hang", "UNHEALTHY"),
+    ("never_started", "UNHEALTHY"), ("failed", "UNHEALTHY"),
+])
+def test_health_uses_monotonic_lifecycle_and_current_sources(tmp_path, monkeypatch, scenario, expected):
+    import tg_payment_monitor.monitor as module
+    clock = [1000.0]
+    monkeypatch.setattr(module, "monotonic", lambda: clock[0])
+    bot = monitor(tmp_path)
+    bot.settings = replace(bot.settings, wallets=(bot.settings.wallets[0],
+                                                 replace(bot.settings.wallets[0], id="other")))
+    payment = PaymentMonitor(bot.settings)
+    bot.monitor = payment
+    payment._poll = AsyncMock(return_value=[])
+
+    async def run():
+        hung = None
+        entered = asyncio.Event()
+        try:
+            if scenario not in {"first_hang", "never_started"}:
+                await payment.poll_once()
+            payment.provider_health = {wallet.id: {"status": "active"} for wallet in bot.settings.wallets}
+            if scenario == "degraded":
+                payment.provider_health["other"] = {"status": "rate_limited"}
+            if scenario in {"first_hang", "later_hang"}:
+                async def hang():
+                    entered.set()
+                    await asyncio.Event().wait()
+                payment._poll = hang
+                hung = asyncio.create_task(payment.poll_once())
+                await entered.wait()
+                clock[0] += payment.poll_timeout_seconds + 1
+            if scenario == "never_started":
+                clock[0] += payment.poll_timeout_seconds + 1
+            if scenario == "failed":
+                payment._poll = AsyncMock(side_effect=RuntimeError("private error"))
+                with pytest.raises(RuntimeError):
+                    await payment.poll_once()
+            message = PrivateMessage("/health")
+            await callback(bot, "health")(message)
+            text = message.answers[0][0]
+            assert f"Service: {expected}\n" in text
+            assert "private error" not in text
+            if scenario == "failed":
+                assert "Last cycle error: RuntimeError" in text
+        finally:
+            if hung:
+                hung.cancel()
+                await asyncio.gather(hung, return_exceptions=True)
+            await bot.bot.session.close()
+    asyncio.run(run())
+
+
 def test_refresh_reports_busy_without_starting_second_poll(tmp_path):
     bot = monitor(tmp_path)
     bot.monitor = SimpleNamespace(poll_running=True)
@@ -157,6 +285,66 @@ def test_refresh_reports_busy_without_starting_second_poll(tmp_path):
             await callback(bot, "refresh")(message)
             assert message.answers[0][0].startswith("Refresh already running")
         finally:
+            await bot.bot.session.close()
+    asyncio.run(run())
+
+
+def test_refresh_overlap_keeps_supervised_polling_alive(tmp_path, monkeypatch):
+    import tg_payment_monitor.telegram as module
+    bot = monitor(tmp_path)
+    payment = PaymentMonitor(replace(bot.settings, poll_interval_seconds=0.01))
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    resumed = asyncio.Event()
+    overlap = asyncio.Event()
+    calls = 0
+
+    async def poll():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            entered.set()
+            await release.wait()
+        else:
+            resumed.set()
+            payment.stop()
+        return []
+
+    async def telegram_polling(*args, **kwargs):
+        await resumed.wait()
+        await payment._stop.wait()
+
+    real_poll_once = payment.poll_once
+    async def poll_once():
+        if payment.poll_running:
+            overlap.set()
+        return await real_poll_once()
+
+    payment._poll = poll
+    payment.poll_once = poll_once
+    bot.monitor = payment
+    monkeypatch.setattr(module, "PaymentMonitor", lambda *args, **kwargs: payment)
+    monkeypatch.setattr(bot.bot, "set_my_commands", AsyncMock())
+    monkeypatch.setattr(bot.dispatcher, "start_polling", telegram_polling)
+
+    async def run():
+        refresh = asyncio.create_task(callback(bot, "refresh")(PrivateMessage("/refresh")))
+        await entered.wait()
+        supervisor = asyncio.create_task(bot.run())
+        try:
+            await asyncio.wait_for(overlap.wait(), timeout=2)
+            assert not supervisor.done()
+            release.set()
+            await refresh
+            await asyncio.wait_for(resumed.wait(), timeout=2)
+            await asyncio.wait_for(supervisor, timeout=2)
+            assert calls == 2
+            assert payment.last_poll_finished_at is not None
+        finally:
+            release.set()
+            for task in (refresh, supervisor):
+                task.cancel()
+            await asyncio.gather(refresh, supervisor, return_exceptions=True)
             await bot.bot.session.close()
     asyncio.run(run())
 

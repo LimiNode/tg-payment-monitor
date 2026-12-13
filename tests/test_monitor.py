@@ -144,6 +144,31 @@ def test_baseline_suppresses_history_across_restart(tmp_path, monkeypatch):
     assert seen == []
 
 
+def test_source_returning_after_initial_outage_establishes_silent_baseline(tmp_path, monkeypatch):
+    import tg_payment_monitor.monitor as module
+    now = datetime.now(timezone.utc)
+    calls = 0
+
+    class FlakyProvider:
+        async def read(self, wallet, *, checkpoint=None):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                from tg_payment_monitor.providers import ProviderError
+                raise ProviderError("Temporary outage", status="unavailable")
+            return WalletSnapshot(wallet.id, wallet.provider, wallet.asset, Decimal("2"), now), [
+                IncomingTransaction(wallet.id, wallet.provider, wallet.asset, "old", Decimal("1"), 1, now)
+            ]
+
+    seen = []
+    monkeypatch.setattr(module, "provider_for", lambda settings, wallet, client: FlakyProvider())
+    monitor = PaymentMonitor(settings(tmp_path), on_transaction=lambda tx: _remember(seen, tx))
+    assert asyncio.run(monitor.poll_once()) == []
+    assert asyncio.run(monitor.poll_once()) == []
+    assert seen == []
+    assert monitor.provider_health["wallet"]["baseline"] is True
+
+
 def test_legacy_cursor_only_notifies_receipts_after_last_poll(tmp_path, monkeypatch):
     import tg_payment_monitor.monitor as module
     before = datetime(2026, 12, 11, tzinfo=timezone.utc)
@@ -277,4 +302,65 @@ def test_poll_heartbeat_and_concurrent_refresh_guard(tmp_path, monkeypatch):
         assert monitor.poll_running is False
         assert monitor.last_poll_finished_at is not None
 
+    asyncio.run(run())
+
+
+def test_scheduled_run_survives_manual_poll_overlap(tmp_path, monkeypatch):
+    import tg_payment_monitor.monitor as module
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowProvider:
+        async def read(self, wallet, *, checkpoint=None):
+            entered.set()
+            await release.wait()
+            now = datetime.now(timezone.utc)
+            return WalletSnapshot(wallet.id, wallet.provider, wallet.asset, Decimal("1"), now), []
+
+    monkeypatch.setattr(module, "provider_for", lambda settings, wallet, client: SlowProvider())
+    monitor = PaymentMonitor(settings(tmp_path))
+
+    async def run():
+        manual = asyncio.create_task(monitor.poll_once())
+        await entered.wait()
+        scheduled = asyncio.create_task(monitor.run())
+        await asyncio.sleep(0)
+        release.set()
+        await manual
+        monitor.stop()
+        await asyncio.wait_for(scheduled, timeout=1)
+
+    asyncio.run(run())
+
+
+def test_retry_after_holds_all_sources_until_provider_cooldown_expires(tmp_path, monkeypatch):
+    import tg_payment_monitor.monitor as module
+    from tg_payment_monitor.providers import ProviderError
+    clock = [1000.0]
+    calls = []
+    monkeypatch.setattr(module, "monotonic", lambda: clock[0])
+
+    class Provider:
+        async def read(self, wallet, *, checkpoint=None):
+            calls.append(wallet.id)
+            if len(calls) == 1:
+                raise ProviderError("Rate limited", status="rate_limited", retry_after=300)
+            return WalletSnapshot(wallet.id, wallet.provider, wallet.asset, Decimal("1"),
+                                  datetime.now(timezone.utc)), []
+
+    monkeypatch.setattr(module, "provider_for", lambda *args: Provider())
+    config = settings(tmp_path)
+    monitor = PaymentMonitor(replace(config, wallets=(config.wallets[0],
+                                                     replace(config.wallets[0], id="other"))))
+
+    async def run():
+        await monitor.poll_once()
+        clock[0] += 299
+        await monitor.poll_once()
+        assert calls == ["wallet"]
+        assert monitor.limited_seconds("bitcoin") == 1
+        clock[0] += 1
+        await monitor.poll_once()
+        assert calls == ["wallet", "wallet", "other"]
+        assert all(item["status"] == "active" for item in monitor.provider_health.values())
     asyncio.run(run())

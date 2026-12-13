@@ -5,6 +5,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from decimal import InvalidOperation
+from math import ceil
 from time import monotonic
 from zoneinfo import ZoneInfoNotFoundError
 
@@ -39,10 +40,12 @@ class PaymentMonitor:
         self.on_transaction = on_transaction
         self._stop = asyncio.Event()
         self._poll_lock = asyncio.Lock()
-        self._poll_running = False
         self._limited_until: dict[str, float] = {}
         self.provider_health: dict[str, dict[str, object]] = {}
         self.started_at = datetime.now(timezone.utc)
+        self._started_monotonic = monotonic()
+        self._poll_started_monotonic: float | None = None
+        self._poll_finished_monotonic: float | None = None
         self.last_poll_started_at: datetime | None = None
         self.last_poll_finished_at: datetime | None = None
         self.last_poll_error: str | None = None
@@ -50,36 +53,66 @@ class PaymentMonitor:
 
     @property
     def poll_running(self) -> bool:
-        return self._poll_running
+        return self._poll_lock.locked()
 
     @property
     def cycle_state(self) -> str:
-        if self._poll_running:
+        if self.poll_running:
             return "RUNNING"
+        if self.last_poll_error:
+            return "FAILED"
         if self.last_poll_finished_at is None:
             return "STARTING"
         return "IDLE"
 
     def limited_seconds(self, provider: str) -> int:
-        return max(0, int(self._limited_until.get(provider, 0.0) - monotonic()))
+        return max(0, ceil(self._limited_until.get(provider, 0.0) - monotonic()))
+
+    @property
+    def uptime_seconds(self) -> int:
+        return max(0, int(monotonic() - self._started_monotonic))
+
+    @property
+    def heartbeat_timeout_seconds(self) -> int:
+        return max(60, self.settings.poll_interval_seconds * 2)
+
+    @property
+    def poll_timeout_seconds(self) -> float:
+        # Allow six timed-out requests per enabled source in a full scan.
+        sources = sum(wallet.enabled for wallet in self.settings.wallets)
+        return max(self.heartbeat_timeout_seconds,
+                   sources * 6 * self.settings.request_timeout_seconds)
+
+    def heartbeat_status(self) -> str:
+        """Return the lifecycle state used by the operator health check."""
+        now = monotonic()
+        if self.last_poll_error:
+            return "UNHEALTHY"
+        if self.poll_running:
+            if self._poll_started_monotonic is None or now - self._poll_started_monotonic > self.poll_timeout_seconds:
+                return "UNHEALTHY"
+            return "STARTING" if self._poll_finished_monotonic is None else "HEALTHY"
+        if self._poll_finished_monotonic is None:
+            return "UNHEALTHY" if now - self._started_monotonic > self.poll_timeout_seconds else "STARTING"
+        return "UNHEALTHY" if now - self._poll_finished_monotonic > self.heartbeat_timeout_seconds else "HEALTHY"
 
     async def poll_once(self) -> list[IncomingTransaction]:
-        if self._poll_running:
+        if self.poll_running:
             raise PollAlreadyRunning("A poll cycle is already running")
-        self._poll_running = True
-        try:
-            async with self._poll_lock:
+        async with self._poll_lock:
+            try:
                 self.last_poll_started_at = datetime.now(timezone.utc)
-                self.last_poll_error = None
+                self._poll_started_monotonic = monotonic()
                 found = await self._poll()
+                self.last_poll_error = None
                 self.last_poll_found = len(found)
                 return found
-        except Exception as exc:
-            self.last_poll_error = type(exc).__name__
-            raise
-        finally:
-            self.last_poll_finished_at = datetime.now(timezone.utc)
-            self._poll_running = False
+            except (Exception, asyncio.CancelledError) as exc:
+                self.last_poll_error = type(exc).__name__
+                raise
+            finally:
+                self.last_poll_finished_at = datetime.now(timezone.utc)
+                self._poll_finished_monotonic = monotonic()
 
     async def _poll(self) -> list[IncomingTransaction]:
         own_client = self.client is None
@@ -117,6 +150,8 @@ class PaymentMonitor:
                     found.extend(self.store.record_poll(snapshot, transactions,
                                                        confirmations=wallet.confirmations_required, baseline=baseline,
                                                        historical_cutoff=legacy_cutoff))
+                    if baseline:
+                        logger.warning("Source %s: silent baseline established with %s operations; review history before enabling notifications", wallet.id, len(transactions))
                     self.provider_health[wallet.id] = {"status": "active", "last_success": snapshot.observed_at.isoformat(),
                                                        "baseline": baseline, "rate_limit_seconds": 0, "error": None}
                 except (ProviderError, AttributeError, KeyError, TypeError, ValueError, InvalidOperation, OverflowError, ZoneInfoNotFoundError) as exc:
@@ -153,7 +188,12 @@ class PaymentMonitor:
 
     async def run(self) -> None:
         while not self._stop.is_set():
-            await self.poll_once()
+            try:
+                await self.poll_once()
+            except PollAlreadyRunning:
+                # A manual /refresh owns the lock. Do not let that expected
+                # overlap terminate the supervision task and Telegram polling.
+                logger.info("Scheduled poll skipped because another cycle is running")
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=self.settings.poll_interval_seconds)
             except asyncio.TimeoutError:

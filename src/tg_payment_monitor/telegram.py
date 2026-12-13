@@ -152,36 +152,41 @@ class TelegramMonitor:
             if not self._authorized(message): return
             try:
                 database = self.monitor.store.healthcheck()
+                pending = self.monitor.store.pending_notifications()
+                uncertain = self.monitor.store.uncertain_notifications()
             except Exception:
                 database = False
+                pending = None
+                uncertain = None
             enabled = [wallet for wallet in self.settings.wallets if wallet.enabled]
             active = sum(1 for wallet in enabled if self.monitor.provider_health.get(wallet.id, {}).get("status") == "active")
             limited = sum(1 for wallet in enabled if self.monitor.provider_health.get(wallet.id, {}).get("status") == "rate_limited")
             unavailable = sum(1 for wallet in enabled if self.monitor.provider_health.get(wallet.id, {}).get("status") in {"unavailable", "authorization_required", "not_configured"})
-            pending = self.monitor.store.pending_notifications()
-            uncertain = self.monitor.store.uncertain_notifications()
-            if not database:
+            heartbeat = self.monitor.heartbeat_status()
+            if not database or heartbeat == "UNHEALTHY":
                 overall = "UNHEALTHY"
-            elif self.monitor.last_poll_finished_at is None:
+            elif heartbeat == "STARTING":
                 overall = "STARTING"
             elif unavailable == len(enabled) and enabled:
                 overall = "UNHEALTHY"
-            elif limited or unavailable or pending or uncertain:
+            elif active != len(enabled) or not enabled or pending or uncertain:
                 overall = "DEGRADED"
             else:
                 overall = "HEALTHY"
             lines = [f"<b>{html.escape(self.settings.bot_name)}</b>",
                      f"Service: {overall}",
-                     f"Uptime: {_age(self.monitor.started_at)}",
+                     f"Uptime: {self.monitor.uptime_seconds}s",
                      f"SQLite: {'OK' if database else 'FAILED'}",
-                     f"Cycle: {html.escape(self.monitor.cycle_state)}",
+                     f"Cycle: {html.escape(self.monitor.cycle_state)}; heartbeat: {heartbeat}",
+                     f"Last poll started: {_age(self.monitor.last_poll_started_at)}",
                      f"Last completed poll: {_age(self.monitor.last_poll_finished_at)}",
+                     f"Last cycle error: {html.escape(self.monitor.last_poll_error or 'none')}",
                      f"Poll interval: {self.settings.poll_interval_seconds}s",
                      f"Available sources: {active}/{len(enabled)}",
                      f"Rate limited: {limited}",
                      f"Unavailable: {unavailable}",
-                     f"Pending notifications: {pending}",
-                     f"Uncertain delivery: {uncertain}",
+                     f"Pending notifications: {pending if pending is not None else 'N/A'}",
+                     f"Uncertain delivery: {uncertain if uncertain is not None else 'N/A'}",
                      f"Overall state: {overall}"]
             await message.answer("\n".join(lines), parse_mode="HTML")
 

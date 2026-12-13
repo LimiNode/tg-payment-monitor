@@ -68,7 +68,10 @@ row that disappears from an API.
 
 Run `tg-payment-monitor --config CONFIG --env ENV --check-sources` under the
 service account before deployment. This prints only source IDs, statuses and
-operation counts. It does not open SQLite or connect to Telegram. DonationAlerts
+operation counts. It does not open SQLite or connect to Telegram. A rate-limited
+provider starts a per-provider cooldown for the remaining sources in the same
+check, so the command does not immediately repeat a burst against one API.
+DonationAlerts
 may refresh and persist OAuth tokens if needed. A failing source does not stop
 the other checks. Confirm account identity and representative records privately
 against the provider portal before enabling notifications. Do not copy tokens,
