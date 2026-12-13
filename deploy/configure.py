@@ -45,11 +45,20 @@ def private_write(path, text):
 def api(client, method, url, **kwargs):
     try:
         response = client.request(method, url, **kwargs)
-        response.raise_for_status()
-        data = response.json()
+        try:
+            data = response.json()
+        except ValueError:
+            data = {}
+        if response.is_error:
+            error = data.get("error") if isinstance(data, dict) else None
+            description = data.get("error_description") if isinstance(data, dict) else None
+            safe = ": ".join(part for part in (str(error) if error else None, str(description) if description else None) if part)
+            raise SetupError(f"API request failed (HTTP {response.status_code}{': ' + safe if safe else ''}).")
         if not isinstance(data, dict):
             raise ValueError
         return data
+    except SetupError:
+        raise
     except (httpx.HTTPError, ValueError):
         raise SetupError("API request failed. Check the credentials and connection.") from None
 
@@ -125,6 +134,7 @@ def donationalerts(client):
     tokens = api(client, "POST", "https://www.donationalerts.com/oauth/token", data={
         "grant_type": "authorization_code", "client_id": client_id,
         "client_secret": client_secret, "redirect_uri": redirect, "code": code,
+        "scope": "oauth-donation-index",
     })
     if any(not isinstance(tokens.get(key), str) or not tokens[key] for key in ("access_token", "refresh_token")):
         raise SetupError("The OAuth response did not contain both tokens.")

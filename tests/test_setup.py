@@ -27,6 +27,7 @@ def test_failed_api_does_not_expose_credentials_or_provider_body():
     with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(401, text="response-secret"))) as client:
         with pytest.raises(configure.SetupError) as error:
             configure.api(client, "GET", "https://api.telegram.org/botprivate-token/getMe")
+    assert "HTTP 401" in str(error.value)
     assert "private-token" not in str(error.value)
     assert "response-secret" not in str(error.value)
 
