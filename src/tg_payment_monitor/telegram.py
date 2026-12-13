@@ -37,6 +37,8 @@ def _total_lines(items: list[IncomingTransaction]) -> str:
 
 class TelegramMonitor:
     def __init__(self, settings: Settings):
+        if settings.telegram_admin_chat_id <= 0 or settings.telegram_admin_chat_id not in settings.telegram_admin_user_ids:
+            raise ValueError("Configure the owner's private Telegram chat and include its ID in the admin allowlist")
         self.settings = settings
         self.bot = Bot(settings.telegram_bot_token)
         self.dispatcher = Dispatcher()
@@ -45,7 +47,13 @@ class TelegramMonitor:
         self._register_handlers()
 
     def _authorized(self, message: Message) -> bool:
-        return bool(message.from_user and message.from_user.id in self.settings.telegram_admin_user_ids)
+        return bool(
+            message.chat.type == "private"
+            and message.chat.id == self.settings.telegram_admin_chat_id
+            and message.from_user
+            and message.from_user.id in self.settings.telegram_admin_user_ids
+            and message.from_user.id == message.chat.id
+        )
 
     def _register_handlers(self) -> None:
         @self.router.message(Command("balance"))
@@ -122,13 +130,42 @@ class TelegramMonitor:
             if len(parts) != 2:
                 await message.answer("Usage: /recover PROVIDER:ASSET:WALLET:TX_ID[:EVENT_ID]")
                 return
-            self.monitor.store.recover_uncertain(parts[1].strip())
-            await message.answer("Recovery queued for the next poll.")
+            if self.monitor.store.recover_uncertain(parts[1].strip()):
+                await message.answer("Recovery queued for the next poll.")
+            else:
+                await message.answer("Recovery not queued. The key was not found or the operation is not an eligible uncertain notification. Use /uncertain.")
+
+        @self.router.message(Command("uncertain"))
+        async def uncertain(message: Message):
+            if not self._authorized(message): return
+            parts = (message.text or "").split()
+            try:
+                page = int(parts[1]) if len(parts) == 2 else 1
+                if len(parts) > 2 or not 1 <= page <= 1_000_000:
+                    raise ValueError
+            except ValueError:
+                await message.answer("Usage: /uncertain [PAGE], from 1 to 1000000.")
+                return
+            items = self.monitor.store.uncertain_transactions(limit=5, offset=(page - 1) * 5)
+            if not items:
+                await message.answer("No uncertain notifications on this page.")
+                return
+            await message.answer(
+                f"Uncertain notifications, page {page}. Check Telegram history before recovery: "
+                "delivery may already have succeeded. Each full recovery command follows. "
+                f"Next page: /uncertain {page + 1}"
+            )
+            for item in items:
+                await message.answer(
+                    f"{html.escape(item.wallet_id)} · {_money(item.amount, item.asset)} · {_when(item)}\n"
+                    f"Status: {html.escape(item.status)}\n<code>/recover {html.escape(item.key)}</code>",
+                    parse_mode="HTML",
+                )
 
         @self.router.message(Command("start", "help"))
         async def help_message(message: Message):
             if not self._authorized(message): return
-            await message.answer("Commands: /balance, /income, /today, /month, /status, /refresh, /recover")
+            await message.answer("Commands: /balance, /income, /today, /month, /status, /refresh, /uncertain [PAGE], /recover KEY")
 
         self.dispatcher.include_router(self.router)
 

@@ -100,6 +100,8 @@ class Settings:
                 admin_ids = tuple(int(v) for v in configured_ids)
             except (TypeError, ValueError) as exc:
                 raise ConfigError("telegram.admin_user_ids must contain integers") from exc
+        if chat_id < 0 or (chat_id > 0 and chat_id not in admin_ids):
+            raise ConfigError("TELEGRAM_ADMIN_CHAT_ID must be the owner's private chat ID included in TELEGRAM_ADMIN_USER_IDS")
         wallets: list[Wallet] = []
         wallet_ids: set[str] = set()
         for raw in data.get("wallets", []):

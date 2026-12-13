@@ -31,6 +31,8 @@ its state, and create a Python 3.12 virtual environment in
 Use an independent Telegram bot token for this instance.
 
 After review, use `--check-config` and the [read-only provider check](active-support-sources.md).
+The [owner setup and joint qualification guide](qualification.ru.md) gives the
+credential sequence and private-chat policy. Qualify PR #1 and #2 together.
 The unit in `deploy/systemd/tg-payment-monitor@.service` runs the service with
 no public port. Install and start `tg-payment-monitor@liminode.service` only
 after accepting the candidate and choosing the configured sources. When

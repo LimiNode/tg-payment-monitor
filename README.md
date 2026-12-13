@@ -12,8 +12,8 @@ private keys or withdrawal credentials and cannot sign transactions.
   configured token contract address.
 - SQLite transaction deduplication and balance snapshots.
 - DonatePay.ru and DonationAlerts history adapters for the published support options.
-- Telegram `/balance`, `/income`, `/today`, `/month`, `/status` and `/refresh`
-  commands for the configured administrator allowlist.
+- Telegram `/balance`, `/income`, `/today`, `/month`, `/status`, `/refresh`,
+  `/uncertain [PAGE]` and `/recover KEY` commands in the configured private owner chat.
 - YAML behavior configuration and `.env` secrets, suitable for independent
   instances under systemd.
 
@@ -54,7 +54,9 @@ on first contact with a source and resumes when a checkpoint exists.
 
 ## Telegram security
 
-Only `TELEGRAM_ADMIN_USER_IDS` can use commands or receive notifications. The
+Commands require the configured private `TELEGRAM_ADMIN_CHAT_ID` and the
+sender's membership in `TELEGRAM_ADMIN_USER_IDS`. The chat ID must be the
+owner's positive user ID. Notifications go to that same private chat. The
 bot is monitoring-only. Do not give it a seed phrase, private key, view-spend
 key or exchange withdrawal token. The Monero view key is intentionally not
 implemented in this beta; a future view-only integration must protect it as a

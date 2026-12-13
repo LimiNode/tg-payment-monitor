@@ -183,9 +183,12 @@ class MonitorStore:
         with self._lock, self._connect() as conn:
             conn.execute("UPDATE transactions SET notification_state='uncertain' WHERE tx_key = ?", (tx_key,))
 
-    def recover_uncertain(self, tx_key: str) -> None:
+    def recover_uncertain(self, tx_key: str) -> bool:
         with self._lock, self._connect() as conn:
-            conn.execute("UPDATE transactions SET notification_state='pending' WHERE tx_key = ? AND notification_state='uncertain'", (tx_key,))
+            result = conn.execute("""UPDATE transactions SET notification_state='pending'
+                WHERE tx_key=? AND notification_state='uncertain'
+                AND notified_at IS NULL AND status='confirmed' AND is_test=0""", (tx_key,))
+            return result.rowcount == 1
 
     def mark_pending(self, tx_key: str) -> None:
         with self._lock, self._connect() as conn:
@@ -207,6 +210,10 @@ class MonitorStore:
     def uncertain_notifications(self) -> int:
         with self._lock, self._connect() as conn:
             return int(conn.execute("SELECT COUNT(*) FROM transactions WHERE notification_state='uncertain'").fetchone()[0])
+
+    def uncertain_transactions(self, *, limit: int = 5, offset: int = 0) -> list[IncomingTransaction]:
+        return self._transactions("""WHERE notification_state='uncertain'
+            ORDER BY first_seen_at, tx_key LIMIT ? OFFSET ?""", (limit, offset))
 
     def unnotified_transactions(self, limit: int = 100) -> list[IncomingTransaction]:
         return self._transactions("""WHERE notification_state='pending' AND notified_at IS NULL
