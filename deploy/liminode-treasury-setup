@@ -1,3 +1,3 @@
 #!/bin/sh
 set -eu
-exec /opt/tg-payment-monitor/.venv/bin/python /opt/tg-payment-monitor/source/deploy/configure.py "$@"
+exec runuser -u tg-payment-liminode -- /opt/tg-payment-monitor/.venv/bin/python /opt/tg-payment-monitor/source/deploy/configure.py "$@"
