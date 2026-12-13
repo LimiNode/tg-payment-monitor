@@ -22,6 +22,24 @@ polling runs from the same process.
 The bot is monitoring-only. Never add a seed phrase, spending key, private
 key, exchange withdrawal credential or Monero spend key to its configuration.
 
+After the service has been accepted and started, use the owner's private chat
+for read-only diagnostics:
+
+* `/ping` checks Telegram responsiveness and does not call payment providers.
+* `/health` reports uptime, SQLite, the current poll cycle, source counts,
+  rate limits and pending or uncertain notifications.
+* `/status` shows each source's last successful poll, including while a source
+  is temporarily unavailable.
+* `/balance` shows the observation age and marks snapshots older than two poll
+  intervals as `STALE`.
+* `/refresh` runs one serialized read-only poll and reports partial results;
+  an overlapping request is refused.
+
+The command menu is registered through Telegram Bot API at startup. If that
+registration fails, the service continues and the commands remain available
+by name. Do not start the unit merely to test these commands before the owner
+has accepted the candidate.
+
 To prepare a fresh instance, create the `tg-payment-liminode` system user,
 `/etc/tg-payment-monitor/liminode` and `/var/lib/tg-payment-monitor/liminode`,
 grant the user read access to its configuration and exclusive write access to

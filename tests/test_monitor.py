@@ -8,7 +8,7 @@ from pathlib import Path
 
 from tg_payment_monitor.config import Settings, Wallet
 from tg_payment_monitor.models import IncomingTransaction, WalletSnapshot
-from tg_payment_monitor.monitor import PaymentMonitor
+from tg_payment_monitor.monitor import PaymentMonitor, PollAlreadyRunning
 from tg_payment_monitor.storage import MonitorStore
 from tg_payment_monitor.storage import InstanceLock
 
@@ -244,3 +244,37 @@ def test_provider_failure_keeps_cursor_balance_and_secrets_out_of_logs(tmp_path,
     assert "private-api-token" not in caplog.text
     assert caplog.text.count("Rate limited") == 1
     assert monitor.provider_health["wallet"]["status"] == "rate_limited"
+
+
+def test_poll_heartbeat_and_concurrent_refresh_guard(tmp_path, monkeypatch):
+    import tg_payment_monitor.monitor as module
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowProvider:
+        async def read(self, wallet, *, checkpoint=None):
+            entered.set()
+            await release.wait()
+            now = datetime.now(timezone.utc)
+            return WalletSnapshot(wallet.id, wallet.provider, wallet.asset, Decimal("1"), now), []
+
+    monkeypatch.setattr(module, "provider_for", lambda settings, wallet, client: SlowProvider())
+    monitor = PaymentMonitor(settings(tmp_path))
+
+    async def run():
+        first = asyncio.create_task(monitor.poll_once())
+        await entered.wait()
+        assert monitor.poll_running is True
+        assert monitor.last_poll_started_at is not None
+        try:
+            await monitor.poll_once()
+        except PollAlreadyRunning:
+            pass
+        else:
+            raise AssertionError("concurrent poll was accepted")
+        release.set()
+        await first
+        assert monitor.poll_running is False
+        assert monitor.last_poll_finished_at is not None
+
+    asyncio.run(run())

@@ -12,8 +12,11 @@ private keys or withdrawal credentials and cannot sign transactions.
   configured token contract address.
 - SQLite transaction deduplication and balance snapshots.
 - DonatePay.ru and DonationAlerts history adapters for the published support options.
-- Telegram `/balance`, `/income`, `/today`, `/month`, `/status`, `/refresh`,
-  `/uncertain [PAGE]` and `/recover KEY` commands in the configured private owner chat.
+- Telegram `/ping`, `/health`, `/balance`, `/income`, `/today`, `/month`,
+  `/status`, `/refresh`, `/uncertain [PAGE]` and `/recover KEY` commands in the
+  configured private owner chat. `/ping` is local to the bot; `/health` reports
+  SQLite, poll-cycle, source and notification-queue state without contacting
+  payment APIs.
 - YAML behavior configuration and `.env` secrets, suitable for independent
   instances under systemd.
 
@@ -78,7 +81,11 @@ invent a zero balance. Scans are bounded and use provider pagination; the
 SQLite checkpoint advances only after a successful provider read. A Telegram
 timeout is recorded as `uncertain` and is never replayed automatically; an
 operator must explicitly recover it. No exactly-once Telegram notification
-guarantee is claimed across a network failure.
+guarantee is claimed across a network failure. `/balance` marks snapshots older
+than two poll intervals as `STALE`; `/status` retains the last successful poll
+while a provider is rate-limited or unavailable. `/refresh` reports partial
+results and refuses an overlapping cycle. TronGrid requests are paced in the
+adapter, but provider limits can still require a later retry.
 
 ## Development
 

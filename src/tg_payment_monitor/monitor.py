@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import InvalidOperation
 from time import monotonic
 from zoneinfo import ZoneInfoNotFoundError
@@ -17,6 +17,10 @@ from .providers import ProviderError, provider_for
 from .storage import MonitorStore
 
 logger = logging.getLogger(__name__)
+
+
+class PollAlreadyRunning(RuntimeError):
+    """Raised when a manual refresh overlaps an existing poll cycle."""
 
 
 def source_for(settings, wallet, client):
@@ -35,12 +39,47 @@ class PaymentMonitor:
         self.on_transaction = on_transaction
         self._stop = asyncio.Event()
         self._poll_lock = asyncio.Lock()
+        self._poll_running = False
         self._limited_until: dict[str, float] = {}
         self.provider_health: dict[str, dict[str, object]] = {}
+        self.started_at = datetime.now(timezone.utc)
+        self.last_poll_started_at: datetime | None = None
+        self.last_poll_finished_at: datetime | None = None
+        self.last_poll_error: str | None = None
+        self.last_poll_found = 0
+
+    @property
+    def poll_running(self) -> bool:
+        return self._poll_running
+
+    @property
+    def cycle_state(self) -> str:
+        if self._poll_running:
+            return "RUNNING"
+        if self.last_poll_finished_at is None:
+            return "STARTING"
+        return "IDLE"
+
+    def limited_seconds(self, provider: str) -> int:
+        return max(0, int(self._limited_until.get(provider, 0.0) - monotonic()))
 
     async def poll_once(self) -> list[IncomingTransaction]:
-        async with self._poll_lock:
-            return await self._poll()
+        if self._poll_running:
+            raise PollAlreadyRunning("A poll cycle is already running")
+        self._poll_running = True
+        try:
+            async with self._poll_lock:
+                self.last_poll_started_at = datetime.now(timezone.utc)
+                self.last_poll_error = None
+                found = await self._poll()
+                self.last_poll_found = len(found)
+                return found
+        except Exception as exc:
+            self.last_poll_error = type(exc).__name__
+            raise
+        finally:
+            self.last_poll_finished_at = datetime.now(timezone.utc)
+            self._poll_running = False
 
     async def _poll(self) -> list[IncomingTransaction]:
         own_client = self.client is None
@@ -53,11 +92,16 @@ class PaymentMonitor:
                 if self._limited_until.get(wallet.provider, 0) > monotonic():
                     previous = self.provider_health.get(wallet.id, {})
                     self.provider_health[wallet.id] = {"status": "rate_limited", "last_success": previous.get("last_success"),
+                                                       "baseline": previous.get("baseline"),
+                                                       "rate_limit_seconds": self.limited_seconds(wallet.provider),
                                                        "error": "Provider cooldown is active"}
                     continue
                 missing = self.settings.missing_provider_settings(wallet)
                 if missing:
-                    self.provider_health[wallet.id] = {"status": "not_configured", "error": None, "last_success": None}
+                    previous = self.provider_health.get(wallet.id, {})
+                    self.provider_health[wallet.id] = {"status": "not_configured", "error": None,
+                                                       "last_success": previous.get("last_success"),
+                                                       "baseline": previous.get("baseline")}
                     continue
                 try:
                     checkpoint = self.store.checkpoint(wallet.id)
@@ -73,7 +117,8 @@ class PaymentMonitor:
                     found.extend(self.store.record_poll(snapshot, transactions,
                                                        confirmations=wallet.confirmations_required, baseline=baseline,
                                                        historical_cutoff=legacy_cutoff))
-                    self.provider_health[wallet.id] = {"status": "active", "last_success": snapshot.observed_at.isoformat(), "error": None}
+                    self.provider_health[wallet.id] = {"status": "active", "last_success": snapshot.observed_at.isoformat(),
+                                                       "baseline": baseline, "rate_limit_seconds": 0, "error": None}
                 except (ProviderError, AttributeError, KeyError, TypeError, ValueError, InvalidOperation, OverflowError, ZoneInfoNotFoundError) as exc:
                     # Third-party errors and chained HTTP exceptions may include credential-bearing URLs.
                     error = str(exc) if isinstance(exc, ProviderError) else "Invalid provider response"
@@ -82,7 +127,10 @@ class PaymentMonitor:
                     if status == "rate_limited":
                         delay = max(self.settings.poll_interval_seconds, exc.retry_after or 0)
                         self._limited_until[wallet.provider] = monotonic() + delay
-                    self.provider_health[wallet.id] = {"status": status, "last_success": previous.get("last_success"), "error": error}
+                    self.provider_health[wallet.id] = {"status": status, "last_success": previous.get("last_success"),
+                                                       "baseline": previous.get("baseline"),
+                                                       "rate_limit_seconds": self.limited_seconds(wallet.provider),
+                                                       "error": error}
                     if previous.get("error") != error:
                         logger.warning("Source %s: %s", wallet.id, error)
             if self.on_transaction is None:

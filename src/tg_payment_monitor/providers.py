@@ -328,11 +328,22 @@ class EthereumProvider(BaseProvider):
 
 class TronProvider(BaseProvider):
     PAGE_SIZE = 200
+    # Keep one shared client below the public free-tier burst limit. A poll can
+    # make several balance, head, history and receipt requests in sequence.
+    MIN_REQUEST_INTERVAL = 0.10
+    _last_request: WeakKeyDictionary = WeakKeyDictionary()
 
     def __init__(self, client: httpx.AsyncClient, base_url: str, api_key: str):
         super().__init__(client)
         self.base_url = base_url.rstrip("/")
         self.headers = {"TRON-PRO-API-KEY": api_key} if api_key else {}
+
+    async def _request(self, method: str, url: str, **kwargs: Any) -> Any:
+        elapsed = monotonic() - self._last_request.get(self.client, 0.0)
+        if elapsed < self.MIN_REQUEST_INTERVAL:
+            await asyncio.sleep(self.MIN_REQUEST_INTERVAL - elapsed)
+        self._last_request[self.client] = monotonic()
+        return await super()._request(method, url, **kwargs)
 
     async def _constant(self, address: str, contract: str, function: str, parameter: str = "") -> int:
         body = _mapping(await self._post(f"{self.base_url}/walletsolidity/triggerconstantcontract", headers=self.headers, json={

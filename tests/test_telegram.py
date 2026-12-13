@@ -9,6 +9,7 @@ import pytest
 from test_monitor import settings
 from tg_payment_monitor.config import ConfigError, Settings
 from tg_payment_monitor.models import IncomingTransaction
+from tg_payment_monitor.monitor import PaymentMonitor
 from tg_payment_monitor.storage import MonitorStore
 from tg_payment_monitor.telegram import TelegramMonitor
 
@@ -114,6 +115,69 @@ def test_uncertain_paginates_and_refunded_operations_cannot_be_recovered(tmp_pat
 def test_group_notification_destination_is_rejected(tmp_path):
     with pytest.raises(ValueError, match="private Telegram chat"):
         TelegramMonitor(settings(tmp_path))
+
+
+def test_ping_does_not_require_monitor_state(tmp_path):
+    bot = monitor(tmp_path)
+    bot.monitor = None
+
+    async def run():
+        try:
+            message = PrivateMessage("/ping")
+            await callback(bot, "ping")(message)
+            assert message.answers == [("pong", {})]
+        finally:
+            await bot.bot.session.close()
+    asyncio.run(run())
+
+
+def test_health_reports_starting_without_provider_requests(tmp_path):
+    bot = monitor(tmp_path)
+    bot.monitor = PaymentMonitor(bot.settings, store=MonitorStore(tmp_path / "health.sqlite3"))
+
+    async def run():
+        try:
+            message = PrivateMessage("/health")
+            await callback(bot, "health")(message)
+            assert "Service: STARTING" in message.answers[0][0]
+            assert "SQLite: OK" in message.answers[0][0]
+            assert "Available sources: 0/1" in message.answers[0][0]
+        finally:
+            await bot.bot.session.close()
+    asyncio.run(run())
+
+
+def test_refresh_reports_busy_without_starting_second_poll(tmp_path):
+    bot = monitor(tmp_path)
+    bot.monitor = SimpleNamespace(poll_running=True)
+
+    async def run():
+        try:
+            message = PrivateMessage("/refresh")
+            await callback(bot, "refresh")(message)
+            assert message.answers[0][0].startswith("Refresh already running")
+        finally:
+            await bot.bot.session.close()
+    asyncio.run(run())
+
+
+def test_balance_marks_old_snapshot_stale(tmp_path):
+    bot = monitor(tmp_path)
+    store = MonitorStore(tmp_path / "balance.sqlite3")
+    old = datetime.now(timezone.utc).replace(year=2020)
+    from tg_payment_monitor.models import WalletSnapshot
+    store.update_balance(WalletSnapshot("wallet", "bitcoin", "BTC", Decimal("1.5"), old))
+    bot.monitor = SimpleNamespace(store=store)
+
+    async def run():
+        try:
+            message = PrivateMessage("/balance")
+            await callback(bot, "balance")(message)
+            assert "STALE" in message.answers[0][0]
+            assert "observed" in message.answers[0][0]
+        finally:
+            await bot.bot.session.close()
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize(("chat", "admins"), [("-100", "1"), ("1", "2")])

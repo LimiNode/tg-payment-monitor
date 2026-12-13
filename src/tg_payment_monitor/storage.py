@@ -211,6 +211,18 @@ class MonitorStore:
         with self._lock, self._connect() as conn:
             return int(conn.execute("SELECT COUNT(*) FROM transactions WHERE notification_state='uncertain'").fetchone()[0])
 
+    def pending_notifications(self) -> int:
+        with self._lock, self._connect() as conn:
+            return int(conn.execute("""SELECT COUNT(*) FROM transactions
+                WHERE notification_state='pending' AND notified_at IS NULL
+                AND status='confirmed' AND is_test=0""").fetchone()[0])
+
+    def healthcheck(self) -> bool:
+        """Verify that the local SQLite store can be opened and queried."""
+        with self._lock, self._connect() as conn:
+            conn.execute("SELECT 1").fetchone()
+        return True
+
     def uncertain_transactions(self, *, limit: int = 5, offset: int = 0) -> list[IncomingTransaction]:
         return self._transactions("""WHERE notification_state='uncertain'
             ORDER BY first_seen_at, tx_key LIMIT ? OFFSET ?""", (limit, offset))
