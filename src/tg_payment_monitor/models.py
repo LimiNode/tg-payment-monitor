@@ -13,13 +13,21 @@ class IncomingTransaction:
     tx_id: str
     amount: Decimal
     confirmations: int
-    observed_at: datetime
+    occurred_at: datetime
+    first_seen_at: datetime | None = None
     explorer_url: str = ""
     is_test: bool = False
+    event_id: str = ""
+
+    @property
+    def observed_at(self) -> datetime:
+        """Backward-compatible alias for the first-observed timestamp."""
+        return self.first_seen_at or self.occurred_at
 
     @property
     def key(self) -> str:
-        return f"{self.provider}:{self.asset}:{self.wallet_id}:{self.tx_id}"
+        suffix = f":{self.event_id}" if self.event_id else ""
+        return f"{self.provider}:{self.asset}:{self.wallet_id}:{self.tx_id}{suffix}"
 
 
 @dataclass(frozen=True, slots=True)

@@ -44,7 +44,13 @@ Each wallet has a stable local `id`, a provider, a public address and an asset.
 TRC-20 wallets must specify the exact token contract address; the token name is
 never used as an allowlist. `confirmations_required` controls when an incoming
 transaction is notified. A transaction is deduplicated by provider, asset,
-wallet and provider transaction ID.
+wallet, transaction ID and token event index where available. Stored
+`occurred_at` comes from the provider; `first_seen_at` records discovery by
+this instance.
+
+Set `sync.initial_mode: baseline` on a first run to record existing history
+without notifying old payments. `resume` is the normal mode after a checkpoint
+exists; `backfill` is reserved for an explicit historical import policy.
 
 ## Telegram security
 
@@ -66,9 +72,11 @@ its own unprivileged system user and systemd service. A template unit can use
 
 Provider APIs can be unavailable, rate-limited or eventually consistent. The
 bot logs provider failures and keeps the last successful balance; it does not
-invent a zero balance. Blockchain reorganizations and token decimals require
-provider-specific reconciliation beyond this first beta. No exactly-once
-Telegram notification guarantee is claimed across a network failure.
+invent a zero balance. Scans are bounded and use provider pagination; the
+SQLite checkpoint advances only after a successful provider read. A Telegram
+timeout is recorded as `uncertain` and is never replayed automatically; an
+operator must explicitly recover it. No exactly-once Telegram notification
+guarantee is claimed across a network failure.
 
 ## Development
 

@@ -41,6 +41,7 @@ class Settings:
     tron_api_url: str
     tron_api_key: str
     log_level: str = "INFO"
+    initial_sync_mode: str = "resume"
 
     @classmethod
     def from_files(cls, config_path: str | Path, env_path: str | Path | None = None, *, environ: Mapping[str, str] | None = None) -> "Settings":
@@ -62,7 +63,7 @@ class Settings:
 
     @classmethod
     def _build(cls, data: dict, env: Mapping[str, str], base: Path) -> "Settings":
-        allowed = {"instance", "bot", "telegram", "polling", "storage", "providers", "wallets", "logging"}
+        allowed = {"instance", "bot", "telegram", "polling", "storage", "providers", "wallets", "logging", "sync"}
         unknown = set(data) - allowed
         if unknown:
             raise ConfigError(f"Unknown config sections: {', '.join(sorted(unknown))}")
@@ -72,6 +73,7 @@ class Settings:
         polling = data.get("polling", {}) or {}
         storage = data.get("storage", {}) or {}
         providers = data.get("providers", {}) or {}
+        sync = data.get("sync", {}) or {}
         if not isinstance(data.get("wallets", []), list):
             raise ConfigError("wallets must be a list")
         token = env.get("TELEGRAM_BOT_TOKEN", "").strip()
@@ -116,12 +118,15 @@ class Settings:
         timeout = float(polling.get("request_timeout_seconds", 15))
         if timeout <= 0 or timeout > 120:
             raise ConfigError("polling.request_timeout_seconds is out of range")
+        initial_sync_mode = str(sync.get("initial_mode", "resume")).lower()
+        if initial_sync_mode not in {"baseline", "backfill", "resume"}:
+            raise ConfigError("sync.initial_mode must be baseline, backfill or resume")
         return cls(
             instance_name=str(instance.get("name", "payment-monitor")), bot_name=str(bot.get("name", "LimiNode Treasury")), telegram_bot_token=token,
             telegram_admin_chat_id=chat_id, telegram_admin_user_ids=admin_ids, database_path=str(database), poll_interval_seconds=interval,
             request_timeout_seconds=timeout, wallets=tuple(wallets), bitcoin_api_url=str(providers.get("bitcoin", {}).get("api_url", "https://mempool.space/api")),
             ethereum_api_url=str(providers.get("ethereum", {}).get("api_url", "https://api.etherscan.io/v2/api")), ethereum_api_key=env.get("ETHEREUM_API_KEY", "").strip(),
-            tron_api_url=str(providers.get("tron", {}).get("api_url", "https://api.trongrid.io")), tron_api_key=env.get("TRON_API_KEY", "").strip(), log_level=str(data.get("logging", {}).get("level", "INFO")).upper(),
+            tron_api_url=str(providers.get("tron", {}).get("api_url", "https://api.trongrid.io")), tron_api_key=env.get("TRON_API_KEY", "").strip(), log_level=str(data.get("logging", {}).get("level", "INFO")).upper(), initial_sync_mode=initial_sync_mode,
         )
 
     def missing_secrets(self) -> tuple[str, ...]:
