@@ -5,6 +5,9 @@
 успешной квалификации установленного пакета. Автозапуск, публичный release и
 окончательная эксплуатационная приёмка остаются за отдельным разрешением.
 
+Фактический результат установки и перезапуска:
+[отчёт контролируемого запуска](controlled-start-20261214.ru.md).
+
 ## Зафиксированное состояние
 
 - PR #1: `8b7194c50b3e2249121193d22c8ab779562c2bc4`, база `main`.
@@ -89,9 +92,13 @@ git rev-parse origin/feat/rpc-balances-20261214:src origin/feat/rpc-balances-202
 3. Распаковать новый архив в отдельный каталог, проверить SHA256 архива и
    файлы относительно зафиксированного source commit. Запустить тесты кандидата
    от пользователя сервиса до установки.
-4. Установить именно этот каталог в используемый unit виртуальный Python,
-   сохранив квалифицированные зависимости. При неизменных зависимостях:
-   `/opt/tg-payment-monitor/.venv/bin/python -m pip install --no-deps --no-build-isolation /path/to/verified/source`.
+4. Собрать wheel именно из этого каталога с изолированными build dependencies,
+   затем установить локальный wheel в используемый unit виртуальный Python,
+   сохранив квалифицированные runtime-зависимости:
+   `python -m pip wheel --no-deps --wheel-dir /path/to/wheels /path/to/verified/source`,
+   затем `/opt/tg-payment-monitor/.venv/bin/python -m pip install --no-index --no-deps --force-reinstall /path/to/wheels/tg_payment_monitor-0.1.0-py3-none-any.whl`.
+   Не предполагать наличие setuptools в production virtualenv: он нужен для
+   сборки, а не для работы бота. Сверить установленные `.py` с исходниками.
    Не заменять credentials, SQLite, OAuth-файл или ID источников.
 5. Проверить `tg_payment_monitor.__file__` через Python **без PYTHONPATH**,
    сравнить установленные `.py` с принятым `src`, выполнить `pip check` и
