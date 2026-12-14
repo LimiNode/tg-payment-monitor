@@ -49,6 +49,7 @@ async def _check_sources(settings: Settings) -> bool:
     import httpx
 
     from .monitor import source_for
+    from .balance_rpc import BalanceRpc
     from .providers import ProviderError
 
     ok = True
@@ -58,6 +59,25 @@ async def _check_sources(settings: Settings) -> bool:
             if not wallet.enabled:
                 print(f"{wallet.id}: disabled")
                 continue
+            rpc_url = settings.balance_rpc_url(wallet)
+            if rpc_url:
+                key = "rpc:" + wallet.provider
+                if limited_until.get(key, 0) > monotonic():
+                    print(f"{wallet.id}: RPC balance provider cooldown active")
+                    ok = False
+                else:
+                    try:
+                        await BalanceRpc(client).read(wallet, rpc_url)
+                    except ProviderError as exc:
+                        print(f"{wallet.id}: RPC balance {exc.status.replace('_', ' ')}")
+                        if exc.status == "rate_limited":
+                            limited_until[key] = monotonic() + max(settings.poll_interval_seconds, exc.retry_after or 0)
+                        ok = False
+                    except Exception:
+                        print(f"{wallet.id}: RPC balance invalid provider response")
+                        ok = False
+                    else:
+                        print(f"{wallet.id}: RPC balance read succeeded")
             if settings.missing_provider_settings(wallet):
                 print(f"{wallet.id}: not configured")
                 ok = False
