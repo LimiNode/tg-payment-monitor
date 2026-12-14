@@ -1,0 +1,171 @@
+name: Русский
+ping: понг
+never: ещё не было
+none: нет
+na: нет данных
+ago: '{duration} назад'
+units:
+  day: д
+  hour: ч
+  minute: мин
+  second: сек
+states:
+  unknown: неизвестно
+  active: OK
+  rate_limited: ограничение API
+  unavailable: недоступен
+  authorization_required: нужна авторизация
+  not_configured: не настроен
+  disabled: выключен
+  awaiting: ожидается первый опрос
+  baseline: исходная точка
+  live: текущая история
+  confirmed: подтверждено
+  pending: ожидается
+  refunded: возвращено
+  cancelled: отменено
+  HEALTHY: ИСПРАВЕН
+  DEGRADED: ЧАСТИЧНО ДОСТУПЕН
+  UNHEALTHY: НЕИСПРАВЕН
+  STARTING: ЗАПУСК
+  RUNNING: ВЫПОЛНЯЕТСЯ
+  FAILED: ОШИБКА
+  IDLE: ОЖИДАНИЕ
+  OK: OK
+balance_title: <b>Последние известные балансы</b>
+observed: ' ({stale}получен {age})'
+stale: 'УСТАРЕЛ, '
+balance_unsupported: Баланс не предоставляется API
+rpc: 'RPC: {status}'
+income_title: <b>Последние поступления и пожертвования</b>
+no_operations: Операций пока нет.
+item: '{wallet}: {money} · {when} · {status} · <code>{id}</code>'
+today_title: <b>Сегодня (UTC)</b>
+today_empty: За сегодня подтверждённых поступлений нет.
+month_title: <b>Текущий месяц (UTC)</b>
+month_empty: За этот месяц подтверждённых поступлений нет.
+status_summary: |-
+  Цикл: {cycle}. Интервал опроса: {interval}.
+  Последний завершённый опрос: {last}. Новых операций: {found}.
+  Уведомлений в очереди: {pending}. Неопределённых: {uncertain}
+source: '{wallet}: {status}; последний успех: {last}'
+source_rpc: '{wallet}, баланс RPC: {status}; последний успех: {last}'
+source_ok: '{wallet}: OK ({mode}), последний успех: {last}'
+cooldown: '; пауза: {duration}'
+source_error: ; {error}
+errors:
+  rate_limited: Достигнут лимит API; повторим после паузы
+  authorization_required: Проверьте авторизацию источника
+  not_configured: Не заданы обязательные настройки источника
+  unavailable: Запрос не выполнен или ответ источника некорректен
+health: |-
+  <b>{name}</b>
+  Сервис: {overall}
+  Время работы: {uptime}
+  SQLite: {database}
+  Цикл: {cycle}; контроль активности: {heartbeat}
+  Начало последнего опроса: {started}
+  Последний завершённый опрос: {finished}
+  Ошибка последнего цикла: {error}
+  Интервал опроса: {interval}
+  История: {active}/{total}
+  RPC-балансы: {rpc_active}/{rpc_total}
+  Ограничения API: {limited}
+  Недоступные источники: {unavailable}
+  Уведомлений в очереди: {pending}
+  Неопределённая доставка: {uncertain}
+refresh_busy: Опрос уже выполняется. Второй опрос не запущен.
+refresh_progress: |-
+  🔄 Обновление данных
+  Выполняется опрос платёжных источников. Это может занять некоторое время.
+refresh_ok: ✅ Данные обновлены
+refresh_partial: ⚠️ Данные обновлены частично
+refresh_error: ❌ Не удалось завершить обновление. Мониторинг повторит опрос по расписанию.
+refresh_result: |-
+  {title}
+  Новые поступления: {found}
+  История: {active}/{total}
+  RPC-балансы: {rpc_active}/{rpc_total}
+  Ограничения API: {limited}
+  Недоступные источники: {unavailable}
+  Время выполнения: {elapsed}
+refresh_failed_result: |-
+  {error}
+  Время выполнения: {elapsed}
+recover_usage: |-
+  Использование: /recover PROVIDER:ASSET:WALLET:TX_ID[:EVENT_ID]
+  Внимание: сообщение уже могло быть доставлено; восстановление может вызвать повторную доставку.
+recover_ok: 'Восстановление поставлено в очередь следующего опроса. Внимание: уже доставленное уведомление
+  может прийти повторно.'
+recover_missing: 'Восстановление не назначено: ключ не найден или уведомление не подлежит восстановлению.
+  Используйте /uncertain.'
+uncertain_usage: 'Использование: /uncertain [PAGE], от 1 до 1000000.'
+uncertain_empty: На этой странице нет уведомлений с неопределённой доставкой.
+uncertain_header: 'Неопределённые уведомления, страница {page}. Перед восстановлением проверьте историю
+  Telegram: сообщение уже могло быть доставлено. Ниже приведены полные команды восстановления. Следующая
+  страница: /uncertain {next}'
+uncertain_item: |-
+  {wallet} · {money} · {when}
+  Статус: {status}
+  <code>/recover {key}</code>
+help: |-
+  <b>{name}</b>
+  Мониторинг кошельков и поступлений
+
+  💰 Финансы
+  /balance — последние известные балансы
+  /income — последние поступления
+  /today — поступления за сегодня (UTC)
+  /month — поступления за месяц (UTC)
+
+  ⚙️ Мониторинг
+  /ping — проверка связи с ботом
+  /health — состояние сервиса
+  /status — состояние источников
+  /refresh — обновить данные
+
+  🛠 Обслуживание и настройки
+  /uncertain [PAGE] — неопределённые уведомления
+  /recover KEY — восстановить уведомление по полному ключу
+  Внимание: восстановление может повторить уже доставленное уведомление.
+  /language [CODE] — выбрать язык
+  /help — список команд
+  /start — приветствие и список команд
+
+  Выбранный язык: {language}
+language_prompt: |-
+  Выбранный язык: {language}
+  Выберите язык или используйте /language CODE.
+language_invalid: Неизвестный язык. Выберите один из вариантов ниже.
+language_error: Не удалось сохранить язык. Прежняя настройка сохранена; попробуйте позже.
+language_saved: 'Язык сохранён: {language}.'
+new_donation: Новое пожертвование
+new_transfer: Новое поступление
+notification: |-
+  <b>{category}</b>
+  <b>{money}</b>
+  Источник: {wallet} ({provider})
+  Получено: {when}
+  Статус: {status}
+  Операция: <code>{id}</code>
+net: |2-
+
+  После комиссии: {money}
+fee: |2-
+
+  Комиссия: {money}
+explorer: Открыть операцию
+menu:
+  start: Показать команды
+  help: Справка по командам
+  ping: Проверить связь с ботом
+  health: Состояние сервиса
+  balance: Последние известные балансы
+  income: Последние поступления
+  today: Поступления за сегодня
+  month: Поступления за месяц
+  status: Состояние источников
+  refresh: Обновить данные без платежей
+  uncertain: Неопределённые уведомления
+  recover: Восстановить уведомление
+  language: Выбрать язык

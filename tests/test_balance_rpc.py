@@ -254,7 +254,7 @@ def test_telegram_reports_history_and_rpc_failure_separately(tmp_path):
             assert "OK (live)" in message.answers[0][0]
             message = PrivateMessage("/refresh")
             await callback(bot, "refresh")(message)
-            assert "RPC balances: 0/1 available" in message.answers[0][0]
+            assert "RPC balances: 0/1 available" in message.answers[-1][0]
         finally:
             await bot.bot.session.close()
     asyncio.run(run())

@@ -3,15 +3,19 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
+import sqlite3
 from datetime import datetime, timezone
 from decimal import Decimal, localcontext
+from time import monotonic
 
-from aiogram import Bot, Dispatcher, Router
+from aiogram import Bot, Dispatcher, F, Router
 from aiogram.exceptions import TelegramNetworkError
 from aiogram.filters import Command
-from aiogram.types import BotCommand, Message
+from aiogram.types import (BotCommand, BotCommandScopeChat, CallbackQuery, InlineKeyboardButton,
+                           InlineKeyboardMarkup, Message)
 
 from .config import Settings
+from .localization import Locales, Text
 from .models import IncomingTransaction
 from .monitor import PaymentMonitor, PollAlreadyRunning
 from .storage import InstanceLock
@@ -38,19 +42,6 @@ def _total_lines(items: list[IncomingTransaction]) -> str:
     return "\n".join(_money(value, asset) for asset, value in sorted(totals.items()))
 
 
-def _age(value: datetime | None) -> str:
-    if value is None:
-        return "never"
-    seconds = max(0, int((datetime.now(timezone.utc) - value).total_seconds()))
-    if seconds < 60:
-        return f"{seconds}s ago"
-    minutes, remainder = divmod(seconds, 60)
-    if minutes < 60:
-        return f"{minutes}m {remainder}s ago"
-    hours, minutes = divmod(minutes, 60)
-    return f"{hours}h {minutes}m ago"
-
-
 class TelegramMonitor:
     def __init__(self, settings: Settings):
         if settings.telegram_admin_chat_id <= 0 or settings.telegram_admin_chat_id not in settings.telegram_admin_user_ids:
@@ -60,7 +51,34 @@ class TelegramMonitor:
         self.dispatcher = Dispatcher()
         self.router = Router()
         self.lock = InstanceLock(settings.database_path)
+        self.locales = Locales()
         self._register_handlers()
+
+    def _language(self) -> str:
+        try:
+            return self.locales.normalize(self.monitor.store.language()) or "en"
+        except (AttributeError, OSError, sqlite3.Error):
+            # /ping and /health must still work when monitoring/SQLite is unavailable.
+            return "en"
+
+    def _text(self) -> Text:
+        return self.locales.for_language(self._language())
+
+    def _keyboard(self) -> InlineKeyboardMarkup:
+        selected = self._language()
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text=catalog["name"] + (" ✓" if code == selected else ""),
+                                 callback_data="language:" + code)
+        ] for code, catalog in sorted(self.locales.catalogs.items())])
+
+    async def _set_menu(self, text: Text) -> None:
+        try:
+            await self.bot.set_my_commands([
+                BotCommand(command=command, description=description)
+                for command, description in text.catalog["menu"].items()
+            ], scope=BotCommandScopeChat(chat_id=self.settings.telegram_admin_chat_id))
+        except Exception:
+            logger.warning("Could not register Telegram command menu")
 
     def _authorized(self, message: Message) -> bool:
         return bool(
@@ -71,213 +89,262 @@ class TelegramMonitor:
             and message.from_user.id == message.chat.id
         )
 
+    def _authorized_callback(self, query: CallbackQuery) -> bool:
+        message = query.message
+        return bool(
+            isinstance(message, Message)
+            and message.chat.type == "private"
+            and message.chat.id == self.settings.telegram_admin_chat_id
+            and query.from_user.id == message.chat.id
+            and query.from_user.id in self.settings.telegram_admin_user_ids
+        )
+
+    def _counts(self) -> dict[str, int]:
+        enabled = [wallet for wallet in self.settings.wallets if wallet.enabled]
+        health = self.monitor.provider_health
+        rpc = [wallet for wallet in enabled if self.settings.balance_rpc_url(wallet)]
+        return dict(
+            total=len(enabled),
+            active=sum(health.get(w.id, {}).get("status") == "active" for w in enabled),
+            limited=sum(health.get(w.id, {}).get("status") == "rate_limited" for w in enabled),
+            unavailable=sum(health.get(w.id, {}).get("status") not in {"active", "rate_limited"} for w in enabled),
+            rpc_total=len(rpc),
+            rpc_active=sum(self.monitor.balance_health.get(w.id, {}).get("status") == "active" for w in rpc),
+        )
+
+    async def _save_language(self, code: str) -> str:
+        text = self._text()
+        try:
+            self.monitor.store.set_language(code)
+        except (OSError, sqlite3.Error):
+            return text("language_error")
+        text = self.locales.for_language(code)
+        await self._set_menu(text)
+        return text("language_saved", language=text("name"))
+
     def _register_handlers(self) -> None:
         @self.router.message(Command("balance"))
         async def balance(message: Message):
             if not self._authorized(message): return
-            snapshots = self.monitor.store.balances()
-            latest = {item.wallet_id: item for item in snapshots}
-            lines = ["<b>Last known balances</b>"]
+            text = self._text()
+            latest = {item.wallet_id: item for item in self.monitor.store.balances()}
+            lines = [text("balance_title")]
             for source in self.settings.wallets:
                 item = latest.get(source.id)
                 if item and item.balance is not None:
-                    value = _money(item.balance, item.asset)
                     stale = (datetime.now(timezone.utc) - item.observed_at).total_seconds() > self.settings.poll_interval_seconds * 2
-                    value += f" ({'STALE, ' if stale else ''}observed {_age(item.observed_at)})"
+                    value = _money(item.balance, item.asset) + text("observed", stale=text("stale") if stale else "", age=text.age(item.observed_at))
                 elif not source.enabled:
-                    value = "disabled"
+                    value = text.state("disabled")
+                elif source.provider == "donationalerts":
+                    value = text("balance_unsupported")
                 else:
-                    value = "unavailable"
+                    value = text.state("unavailable")
                 if source.enabled and self.settings.balance_rpc_url(source):
                     rpc = self.monitor.balance_health.get(source.id, {})
-                    value += "; RPC " + html.escape(str(rpc.get("status") or "awaiting first poll"))
+                    value += "; " + text("rpc", status=text.state(rpc.get("status") or "awaiting"))
                 lines.append(f"{html.escape(source.id)}: {value}")
             await message.answer("\n".join(lines), parse_mode="HTML")
 
         @self.router.message(Command("income"))
         async def income(message: Message):
             if not self._authorized(message): return
-            items = self.monitor.store.recent_transactions(20)
-            lines = [f"{html.escape(item.wallet_id)}: {_money(item.amount, item.asset)} · "
-                     f"{_when(item)} · {html.escape(item.status)} · <code>{html.escape(item.tx_id[:16])}</code>"
-                     for item in items]
-            await message.answer("<b>Recent incoming transfers and donations</b>\n" + ("\n".join(lines) or "No operations recorded."), parse_mode="HTML")
+            text = self._text()
+            lines = [text("item", wallet=html.escape(item.wallet_id), money=_money(item.amount, item.asset),
+                          when=_when(item), status=text.state(item.status), id=html.escape(item.tx_id[:16]))
+                     for item in self.monitor.store.recent_transactions(20)]
+            await message.answer(text("income_title") + "\n" + ("\n".join(lines) or text("no_operations")), parse_mode="HTML")
 
         @self.router.message(Command("today"))
         async def today(message: Message):
             if not self._authorized(message): return
+            text = self._text()
             start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
-            items = self.monitor.store.transactions_since(start)
-            await message.answer("<b>Today (UTC)</b>\n" + (_total_lines(items) or "No confirmed receipts today."), parse_mode="HTML")
+            await message.answer(text("today_title") + "\n" + (_total_lines(self.monitor.store.transactions_since(start)) or text("today_empty")), parse_mode="HTML")
 
         @self.router.message(Command("month"))
         async def month(message: Message):
             if not self._authorized(message): return
-            now = datetime.now(timezone.utc)
-            start = (now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)).isoformat()
-            items = self.monitor.store.transactions_since(start)
-            await message.answer("<b>This month (UTC)</b>\n" + (_total_lines(items) or "No confirmed receipts this month."), parse_mode="HTML")
+            text = self._text()
+            start = datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
+            await message.answer(text("month_title") + "\n" + (_total_lines(self.monitor.store.transactions_since(start)) or text("month_empty")), parse_mode="HTML")
 
         @self.router.message(Command("status"))
         async def status(message: Message):
             if not self._authorized(message): return
-            health = self.monitor.provider_health
-            lines = [f"<b>{html.escape(self.settings.bot_name)}</b>",
-                     f"Cycle: {html.escape(self.monitor.cycle_state)}. Poll interval: {self.settings.poll_interval_seconds}s.",
-                     f"Last completed poll: {_age(self.monitor.last_poll_finished_at)}. New transactions: {self.monitor.last_poll_found}.",
-                     f"Pending notifications: {self.monitor.store.pending_notifications()}. Uncertain: {self.monitor.store.uncertain_notifications()}"]
+            text = self._text()
+            lines = [f"<b>{html.escape(self.settings.bot_name)}</b>", text("status_summary",
+                cycle=text.state(self.monitor.cycle_state), interval=text.duration(self.settings.poll_interval_seconds),
+                last=text.age(self.monitor.last_poll_finished_at), found=self.monitor.last_poll_found,
+                pending=self.monitor.store.pending_notifications(), uncertain=self.monitor.store.uncertain_notifications())]
             for wallet in self.settings.wallets:
-                item = health.get(wallet.id)
+                item = self.monitor.provider_health.get(wallet.id, {})
                 if wallet.enabled and self.settings.balance_rpc_url(wallet):
                     rpc = self.monitor.balance_health.get(wallet.id, {})
-                    lines.append(f"{html.escape(wallet.id)} RPC balance: {html.escape(str(rpc.get('status') or 'awaiting first poll'))}; last success {html.escape(str(rpc.get('last_success') or 'never'))}")
-                if not wallet.enabled:
-                    lines.append(f"{html.escape(wallet.id)}: disabled")
-                elif self.settings.missing_provider_settings(wallet):
-                    last = (item or {}).get("last_success") or "never"
-                    lines.append(f"{html.escape(wallet.id)}: not configured; last success {html.escape(str(last))}")
-                elif not item:
-                    lines.append(f"{html.escape(wallet.id)}: awaiting first poll")
-                elif item.get("status") == "active":
-                    baseline = "baseline" if item.get("baseline") else "live"
-                    lines.append(f"{html.escape(wallet.id)}: OK ({baseline}), last success {html.escape(str(item.get('last_success')))}")
+                    lines.append(text("source_rpc", wallet=html.escape(wallet.id), status=text.state(rpc.get("status") or "awaiting"), last=html.escape(str(rpc.get("last_success") or text("never")))))
+                status = ("disabled" if not wallet.enabled else "not_configured" if self.settings.missing_provider_settings(wallet) else item.get("status") or "awaiting")
+                last = html.escape(str(item.get("last_success") or text("never")))
+                if status == "active":
+                    line = text("source_ok", wallet=html.escape(wallet.id), mode=text.state("baseline" if item.get("baseline") else "live"), last=last)
                 else:
-                    status = str(item.get("status") or "unavailable").replace("_", " ")
-                    last = item.get("last_success") or "never"
-                    cooldown = item.get("rate_limit_seconds")
-                    lines.append(f"{html.escape(wallet.id)}: {html.escape(status)}; last success {html.escape(str(last))}" + (f"; cooldown {cooldown}s" if cooldown else "") + f"; {html.escape(str(item.get('error') or 'unknown'))}")
+                    line = text("source", wallet=html.escape(wallet.id), status=text.state(status), last=last)
+                    if item.get("rate_limit_seconds"):
+                        line += text("cooldown", duration=text.duration(item["rate_limit_seconds"]))
+                    if item.get("error"):
+                        line += text("source_error", error=text.catalog["errors"].get(status, text.catalog["errors"]["unavailable"]))
+                lines.append(line)
             await message.answer("\n".join(lines), parse_mode="HTML")
 
         @self.router.message(Command("ping"))
         async def ping(message: Message):
             if not self._authorized(message): return
-            await message.answer("pong")
+            await message.answer(self._text()("ping"))
 
         @self.router.message(Command("health"))
         async def health(message: Message):
             if not self._authorized(message): return
+            text = self._text()
             try:
                 database = self.monitor.store.healthcheck()
                 pending = self.monitor.store.pending_notifications()
                 uncertain = self.monitor.store.uncertain_notifications()
             except Exception:
-                database = False
-                pending = None
-                uncertain = None
-            enabled = [wallet for wallet in self.settings.wallets if wallet.enabled]
-            active = sum(1 for wallet in enabled if self.monitor.provider_health.get(wallet.id, {}).get("status") == "active")
-            limited = sum(1 for wallet in enabled if self.monitor.provider_health.get(wallet.id, {}).get("status") == "rate_limited")
-            unavailable = sum(1 for wallet in enabled if self.monitor.provider_health.get(wallet.id, {}).get("status") in {"unavailable", "authorization_required", "not_configured"})
+                database, pending, uncertain = False, None, None
+            counts = self._counts()
             heartbeat = self.monitor.heartbeat_status()
-            rpc_sources = [wallet for wallet in enabled if self.settings.balance_rpc_url(wallet)]
-            rpc_active = sum(1 for wallet in rpc_sources if self.monitor.balance_health.get(wallet.id, {}).get("status") == "active")
             if not database or heartbeat == "UNHEALTHY":
                 overall = "UNHEALTHY"
             elif heartbeat == "STARTING":
                 overall = "STARTING"
-            elif unavailable == len(enabled) and enabled:
+            elif counts["unavailable"] == counts["total"] and counts["total"]:
                 overall = "UNHEALTHY"
-            elif active != len(enabled) or rpc_active != len(rpc_sources) or not enabled or pending or uncertain:
+            elif counts["active"] != counts["total"] or counts["rpc_active"] != counts["rpc_total"] or not counts["total"] or pending or uncertain:
                 overall = "DEGRADED"
             else:
                 overall = "HEALTHY"
-            lines = [f"<b>{html.escape(self.settings.bot_name)}</b>",
-                     f"Service: {overall}",
-                     f"Uptime: {self.monitor.uptime_seconds}s",
-                     f"SQLite: {'OK' if database else 'FAILED'}",
-                     f"Cycle: {html.escape(self.monitor.cycle_state)}; heartbeat: {heartbeat}",
-                     f"Last poll started: {_age(self.monitor.last_poll_started_at)}",
-                     f"Last completed poll: {_age(self.monitor.last_poll_finished_at)}",
-                     f"Last cycle error: {html.escape(self.monitor.last_poll_error or 'none')}",
-                     f"Poll interval: {self.settings.poll_interval_seconds}s",
-                     f"Available sources: {active}/{len(enabled)} (history)",
-                     f"RPC balances: {rpc_active}/{len(rpc_sources)} available",
-                     f"Rate limited: {limited}",
-                     f"Unavailable: {unavailable}",
-                     f"Pending notifications: {pending if pending is not None else 'N/A'}",
-                     f"Uncertain delivery: {uncertain if uncertain is not None else 'N/A'}",
-                     f"Overall state: {overall}"]
-            await message.answer("\n".join(lines), parse_mode="HTML")
+            await message.answer(text("health", name=html.escape(self.settings.bot_name), overall=text.state(overall),
+                uptime=text.duration(self.monitor.uptime_seconds), database=text.state("OK" if database else "FAILED"),
+                cycle=text.state(self.monitor.cycle_state), heartbeat=text.state(heartbeat),
+                started=text.age(self.monitor.last_poll_started_at), finished=text.age(self.monitor.last_poll_finished_at),
+                error=html.escape(self.monitor.last_poll_error or text("none")), interval=text.duration(self.settings.poll_interval_seconds),
+                pending=pending if pending is not None else text("na"), uncertain=uncertain if uncertain is not None else text("na"), **counts), parse_mode="HTML")
 
         @self.router.message(Command("refresh"))
         async def refresh(message: Message):
             if not self._authorized(message): return
+            text = self._text()
             if self.monitor.poll_running:
-                await message.answer("Refresh already running. No second poll was started.")
+                await message.answer(text("refresh_busy"))
                 return
+            progress = None
+            started = monotonic()
+
+            async def acknowledge():
+                nonlocal progress
+                # The poll lock is already held, including while Telegram is awaited.
+                try:
+                    async with asyncio.timeout(10):
+                        progress = await message.answer(text("refresh_progress"))
+                except Exception:
+                    logger.warning("Could not send refresh progress")
+
             try:
-                found = await self.monitor.poll_once()
+                found = await self.monitor.poll_once(on_started=acknowledge)
             except PollAlreadyRunning:
-                await message.answer("Refresh already running. No second poll was started.")
+                await message.answer(text("refresh_busy"))
                 return
-            health = self.monitor.provider_health
-            active = sum(1 for wallet in self.settings.wallets if wallet.enabled and health.get(wallet.id, {}).get("status") == "active")
-            limited = sum(1 for wallet in self.settings.wallets if wallet.enabled and health.get(wallet.id, {}).get("status") == "rate_limited")
-            unavailable = sum(1 for wallet in self.settings.wallets if wallet.enabled and health.get(wallet.id, {}).get("status") not in {"active", "rate_limited"})
-            rpc_sources = [wallet for wallet in self.settings.wallets if wallet.enabled and self.settings.balance_rpc_url(wallet)]
-            rpc_active = sum(1 for wallet in rpc_sources if self.monitor.balance_health.get(wallet.id, {}).get("status") == "active")
-            rpc_summary = f" RPC balances: {rpc_active}/{len(rpc_sources)} available." if rpc_sources else ""
-            await message.answer(f"Refresh finished. New transactions: {len(found)}. Sources: {active} active, {limited} rate limited, {unavailable} unavailable." + rpc_summary)
+            except Exception:
+                logger.warning("Manual refresh failed")
+                result = text("refresh_failed_result", error=text("refresh_error"), elapsed=text.duration(monotonic() - started))
+            else:
+                counts = self._counts()
+                complete = counts["active"] == counts["total"] and counts["rpc_active"] == counts["rpc_total"] and counts["total"] > 0
+                title = text("refresh_ok" if complete else "refresh_partial" if counts["active"] or counts["rpc_active"] else "refresh_error")
+                result = text("refresh_result", title=title, found=len(found), elapsed=text.duration(monotonic() - started), **counts)
+            try:
+                if progress is not None:
+                    await progress.edit_text(result)
+                else:
+                    await message.answer(result)
+            except Exception:
+                logger.warning("Could not display refresh result")
 
         @self.router.message(Command("recover"))
         async def recover(message: Message):
             if not self._authorized(message): return
+            text = self._text()
             parts = (message.text or "").split(maxsplit=1)
             if len(parts) != 2:
-                await message.answer("Usage: /recover PROVIDER:ASSET:WALLET:TX_ID[:EVENT_ID]")
+                await message.answer(text("recover_usage"))
                 return
-            if self.monitor.store.recover_uncertain(parts[1].strip()):
-                await message.answer("Recovery queued for the next poll.")
-            else:
-                await message.answer("Recovery not queued. The key was not found or the operation is not an eligible uncertain notification. Use /uncertain.")
+            recovered = self.monitor.store.recover_uncertain(parts[1].strip())
+            await message.answer(text("recover_ok" if recovered else "recover_missing"))
 
         @self.router.message(Command("uncertain"))
         async def uncertain(message: Message):
             if not self._authorized(message): return
+            text = self._text()
             parts = (message.text or "").split()
             try:
                 page = int(parts[1]) if len(parts) == 2 else 1
                 if len(parts) > 2 or not 1 <= page <= 1_000_000:
                     raise ValueError
             except ValueError:
-                await message.answer("Usage: /uncertain [PAGE], from 1 to 1000000.")
+                await message.answer(text("uncertain_usage"))
                 return
             items = self.monitor.store.uncertain_transactions(limit=5, offset=(page - 1) * 5)
             if not items:
-                await message.answer("No uncertain notifications on this page.")
+                await message.answer(text("uncertain_empty"))
                 return
-            await message.answer(
-                f"Uncertain notifications, page {page}. Check Telegram history before recovery: "
-                "delivery may already have succeeded. Each full recovery command follows. "
-                f"Next page: /uncertain {page + 1}"
-            )
+            await message.answer(text("uncertain_header", page=page, next=page + 1))
             for item in items:
-                await message.answer(
-                    f"{html.escape(item.wallet_id)} · {_money(item.amount, item.asset)} · {_when(item)}\n"
-                    f"Status: {html.escape(item.status)}\n<code>/recover {html.escape(item.key)}</code>",
-                    parse_mode="HTML",
-                )
+                await message.answer(text("uncertain_item", wallet=html.escape(item.wallet_id), money=_money(item.amount, item.asset),
+                    when=_when(item), status=text.state(item.status), key=html.escape(item.key)), parse_mode="HTML")
 
         @self.router.message(Command("start", "help"))
         async def help_message(message: Message):
             if not self._authorized(message): return
-            await message.answer("Commands: /ping, /health, /balance, /income, /today, /month, /status, /refresh, /uncertain [PAGE], /recover KEY")
+            text = self._text()
+            await message.answer(text("help", name=html.escape(self.settings.bot_name), language=text("name")), parse_mode="HTML", reply_markup=self._keyboard())
+
+        @self.router.message(Command("language"))
+        async def language(message: Message):
+            if not self._authorized(message): return
+            parts = (message.text or "").split()
+            text = self._text()
+            if len(parts) == 1:
+                result = text("language_prompt", language=text("name"))
+            else:
+                code = self.locales.normalize(parts[1]) if len(parts) == 2 else None
+                result = await self._save_language(code) if code else text("language_invalid")
+            await message.answer(result, reply_markup=self._keyboard())
+
+        @self.router.callback_query(F.data.startswith("language:"))
+        async def language_callback(query: CallbackQuery):
+            if not self._authorized_callback(query): return
+            code = self.locales.normalize((query.data or "").removeprefix("language:"))
+            if not code:
+                await query.answer(self._text()("language_invalid"))
+                return
+            result = await self._save_language(code)
+            await query.answer(result)
+            await query.message.edit_text(result, reply_markup=self._keyboard())
 
         self.dispatcher.include_router(self.router)
 
     async def notify_transaction(self, tx: IncomingTransaction) -> None:
-        category = "New donation" if tx.provider in {"donatepay", "donationalerts"} else "New incoming transfer"
-        text = (f"<b>{category}</b>\n<b>{_money(tx.amount, tx.asset)}</b>\n"
-                f"Source: {html.escape(tx.wallet_id)} ({html.escape(tx.provider)})\n"
-                f"Received: {_when(tx)}\nStatus: {html.escape(tx.status)}\n"
-                f"Operation: <code>{html.escape(tx.tx_id)}</code>")
+        text = self._text()
+        category = text("new_donation" if tx.provider in {"donatepay", "donationalerts"} else "new_transfer")
+        result = text("notification", category=category, money=_money(tx.amount, tx.asset), wallet=html.escape(tx.wallet_id),
+            provider=html.escape(tx.provider), when=_when(tx), status=text.state(tx.status), id=html.escape(tx.tx_id))
         if tx.net is not None:
-            text += f"\nNet: {_money(tx.net, tx.asset)}"
+            result += text("net", money=_money(tx.net, tx.asset))
         if tx.fee is not None:
-            text += f"\nFee: {_money(tx.fee, tx.asset)}"
-        if tx.explorer_url: text += f"\n<a href=\"{html.escape(tx.explorer_url, quote=True)}\">Open transaction</a>"
+            result += text("fee", money=_money(tx.fee, tx.asset))
+        if tx.explorer_url:
+            result += f'\n<a href="{html.escape(tx.explorer_url, quote=True)}">{text("explorer")}</a>'
         try:
-            await self.bot.send_message(self.settings.telegram_admin_chat_id, text, parse_mode="HTML", disable_web_page_preview=True)
+            await self.bot.send_message(self.settings.telegram_admin_chat_id, result, parse_mode="HTML", disable_web_page_preview=True)
         except TelegramNetworkError:
             raise TimeoutError("Telegram delivery is uncertain") from None
 
@@ -289,24 +356,9 @@ class TelegramMonitor:
             self.lock.release()
             await self.bot.session.close()
             raise
-        try:
-            await self.bot.set_my_commands([
-                BotCommand(command="start", description="Show available commands"),
-                BotCommand(command="ping", description="Check bot responsiveness"),
-                BotCommand(command="health", description="Show service health"),
-                BotCommand(command="balance", description="Show last known balances"),
-                BotCommand(command="income", description="Show recent receipts"),
-                BotCommand(command="today", description="Show today's receipts"),
-                BotCommand(command="month", description="Show this month's receipts"),
-                BotCommand(command="status", description="Show source status"),
-                BotCommand(command="refresh", description="Run a read-only refresh"),
-                BotCommand(command="uncertain", description="List uncertain notifications"),
-                BotCommand(command="recover", description="Queue a notification recovery"),
-            ])
-        except TelegramNetworkError:
-            logger.warning("Could not register Telegram command menu")
+        await self._set_menu(self._text())
         monitor_task = asyncio.create_task(self.monitor.run(), name="payment-monitor")
-        polling_task = asyncio.create_task(self.dispatcher.start_polling(self.bot, allowed_updates=["message"]), name="telegram-polling")
+        polling_task = asyncio.create_task(self.dispatcher.start_polling(self.bot, allowed_updates=["message", "callback_query"]), name="telegram-polling")
         try:
             done, pending = await asyncio.wait({monitor_task, polling_task}, return_when=asyncio.FIRST_COMPLETED)
             for task in done:

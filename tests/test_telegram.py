@@ -311,14 +311,15 @@ def test_refresh_overlap_keeps_supervised_polling_alive(tmp_path, monkeypatch):
         return []
 
     async def telegram_polling(*args, **kwargs):
+        assert kwargs["allowed_updates"] == ["message", "callback_query"]
         await resumed.wait()
         await payment._stop.wait()
 
     real_poll_once = payment.poll_once
-    async def poll_once():
+    async def poll_once(**kwargs):
         if payment.poll_running:
             overlap.set()
-        return await real_poll_once()
+        return await real_poll_once(**kwargs)
 
     payment._poll = poll
     payment.poll_once = poll_once

@@ -99,13 +99,15 @@ class PaymentMonitor:
             return "UNHEALTHY" if now - self._started_monotonic > self.poll_timeout_seconds else "STARTING"
         return "UNHEALTHY" if now - self._poll_finished_monotonic > self.heartbeat_timeout_seconds else "HEALTHY"
 
-    async def poll_once(self) -> list[IncomingTransaction]:
+    async def poll_once(self, *, on_started: Callable[[], Awaitable[None]] | None = None) -> list[IncomingTransaction]:
         if self.poll_running:
             raise PollAlreadyRunning("A poll cycle is already running")
         async with self._poll_lock:
             try:
                 self.last_poll_started_at = datetime.now(timezone.utc)
                 self._poll_started_monotonic = monotonic()
+                if on_started is not None:
+                    await on_started()
                 found = await self._poll()
                 self.last_poll_error = None
                 self.last_poll_found = len(found)

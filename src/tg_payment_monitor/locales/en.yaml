@@ -1,0 +1,169 @@
+name: English
+ping: pong
+never: never
+none: none
+na: N/A
+ago: '{duration} ago'
+units:
+  day: d
+  hour: h
+  minute: min
+  second: s
+states:
+  unknown: unknown
+  active: OK
+  rate_limited: rate limited
+  unavailable: unavailable
+  authorization_required: authorization required
+  not_configured: not configured
+  disabled: disabled
+  awaiting: awaiting first poll
+  baseline: baseline
+  live: live
+  confirmed: confirmed
+  pending: pending
+  refunded: refunded
+  cancelled: cancelled
+  HEALTHY: HEALTHY
+  DEGRADED: DEGRADED
+  UNHEALTHY: UNHEALTHY
+  STARTING: STARTING
+  RUNNING: RUNNING
+  FAILED: FAILED
+  IDLE: IDLE
+  OK: OK
+balance_title: <b>Last known balances</b>
+observed: ' ({stale}observed {age})'
+stale: 'STALE, '
+balance_unsupported: Balance not provided by API
+rpc: RPC {status}
+income_title: <b>Recent incoming transfers and donations</b>
+no_operations: No operations recorded.
+item: '{wallet}: {money} · {when} · {status} · <code>{id}</code>'
+today_title: <b>Today (UTC)</b>
+today_empty: No confirmed receipts today.
+month_title: <b>This month (UTC)</b>
+month_empty: No confirmed receipts this month.
+status_summary: |-
+  Cycle: {cycle}. Poll interval: {interval}.
+  Last completed poll: {last}. New transactions: {found}.
+  Pending notifications: {pending}. Uncertain: {uncertain}
+source: '{wallet}: {status}; last success {last}'
+source_rpc: '{wallet} RPC balance: {status}; last success {last}'
+source_ok: '{wallet}: OK ({mode}), last success {last}'
+cooldown: ; cooldown {duration}
+source_error: ; {error}
+errors:
+  rate_limited: API limit reached; retry after cooldown
+  authorization_required: Check source authorization
+  not_configured: Required source settings are missing
+  unavailable: Request failed or provider response was invalid
+health: |-
+  <b>{name}</b>
+  Service: {overall}
+  Uptime: {uptime}
+  SQLite: {database}
+  Cycle: {cycle}; heartbeat: {heartbeat}
+  Last poll started: {started}
+  Last completed poll: {finished}
+  Last cycle error: {error}
+  Poll interval: {interval}
+  Available sources: {active}/{total} (history)
+  RPC balances: {rpc_active}/{rpc_total} available
+  Rate limited: {limited}
+  Unavailable: {unavailable}
+  Pending notifications: {pending}
+  Uncertain delivery: {uncertain}
+refresh_busy: Refresh already running. No second poll was started.
+refresh_progress: |-
+  🔄 Updating data
+  Polling payment sources. This may take a little while.
+refresh_ok: ✅ Data updated
+refresh_partial: ⚠️ Data partially updated
+refresh_error: ❌ Refresh failed. Monitoring will retry on its regular schedule.
+refresh_result: |-
+  {title}
+  New transactions: {found}
+  History: {active}/{total}
+  RPC balances: {rpc_active}/{rpc_total} available
+  Rate limited: {limited}
+  Unavailable: {unavailable}
+  Elapsed: {elapsed}
+refresh_failed_result: |-
+  {error}
+  Elapsed: {elapsed}
+recover_usage: |-
+  Usage: /recover PROVIDER:ASSET:WALLET:TX_ID[:EVENT_ID]
+  Warning: delivery may already have succeeded; recovery can duplicate a notification.
+recover_ok: 'Recovery queued for the next poll. Warning: this may duplicate an already-delivered notification.'
+recover_missing: Recovery not queued. The key was not found or the operation is not an eligible uncertain
+  notification. Use /uncertain.
+uncertain_usage: 'Usage: /uncertain [PAGE], from 1 to 1000000.'
+uncertain_empty: No uncertain notifications on this page.
+uncertain_header: 'Uncertain notifications, page {page}. Check Telegram history before recovery: delivery
+  may already have succeeded. Each full recovery command follows. Next page: /uncertain {next}'
+uncertain_item: |-
+  {wallet} · {money} · {when}
+  Status: {status}
+  <code>/recover {key}</code>
+help: |-
+  <b>{name}</b>
+  Wallet and receipt monitoring
+
+  💰 Finance
+  /balance — current known balances
+  /income — recent receipts
+  /today — receipts today (UTC)
+  /month — receipts this month (UTC)
+
+  ⚙️ Monitoring
+  /ping — check bot responsiveness
+  /health — service health
+  /status — source status
+  /refresh — update data
+
+  🛠 Maintenance and settings
+  /uncertain [PAGE] — uncertain notifications
+  /recover KEY — queue recovery by full operation key
+  Warning: recovery can duplicate an already-delivered notification.
+  /language [CODE] — select a language
+  /help — this command list
+  /start — welcome and command list
+
+  Selected language: {language}
+language_prompt: |-
+  Selected language: {language}
+  Choose a language, or use /language CODE.
+language_invalid: Unknown language. Choose one of the buttons below.
+language_error: Could not save your language. The previous preference is unchanged; try again later.
+language_saved: 'Language saved: {language}.'
+new_donation: New donation
+new_transfer: New incoming transfer
+notification: |-
+  <b>{category}</b>
+  <b>{money}</b>
+  Source: {wallet} ({provider})
+  Received: {when}
+  Status: {status}
+  Operation: <code>{id}</code>
+net: |2-
+
+  Net: {money}
+fee: |2-
+
+  Fee: {money}
+explorer: Open transaction
+menu:
+  start: Show available commands
+  help: Show command help
+  ping: Check bot responsiveness
+  health: Show service health
+  balance: Show last known balances
+  income: Show recent receipts
+  today: Show today's receipts
+  month: Show this month's receipts
+  status: Show source status
+  refresh: Run a read-only refresh
+  uncertain: List uncertain notifications
+  recover: Queue a notification recovery
+  language: Choose language
