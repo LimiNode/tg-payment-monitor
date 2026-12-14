@@ -18,6 +18,9 @@ class IncomingTransaction:
     explorer_url: str = ""
     is_test: bool = False
     event_id: str = ""
+    status: str = "confirmed"
+    net: Decimal | None = None
+    fee: Decimal | None = None
 
     @property
     def observed_at(self) -> datetime:
@@ -35,8 +38,9 @@ class WalletSnapshot:
     wallet_id: str
     provider: str
     asset: str
-    balance: Decimal
+    balance: Decimal | None
     observed_at: datetime
+    cursor: str | None = None
 
 
 def now_utc() -> datetime:

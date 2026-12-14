@@ -13,8 +13,8 @@ polling:
   request_timeout_seconds: 15
 
 sync:
-  # baseline records existing history without sending old notifications.
-  # Use resume for normal operation or backfill after an explicit review.
+  # A source without a checkpoint records history without sending old notifications.
+  # Use backfill only after explicit review: it can notify for historical receipts.
   initial_mode: resume
 
 storage:
@@ -27,6 +27,12 @@ providers:
     api_url: https://api.etherscan.io/v2/api
   tron:
     api_url: https://api.trongrid.io
+  donatepay:
+    # Set to the provider timezone after confirming it for offset-less timestamps.
+    # timezone: Europe/Moscow
+  donationalerts:
+    token_file: data/donationalerts-tokens.json
+    # timezone: Etc/UTC
 
 wallets:
   - id: research-btc
@@ -39,12 +45,38 @@ wallets:
     address: "0xreplace_me"
     asset: ETH
     confirmations_required: 3
+  - id: research-usdt-ethereum
+    provider: ethereum
+    address: "0xreplace_me"
+    asset: USDT
+    token_contract: "0xdac17f958d2ee523a2206206994597c13d831ec7"
+    token_decimals: 6
+    confirmations_required: 3
+  - id: research-usdc-ethereum
+    provider: ethereum
+    address: "0xreplace_me"
+    asset: USDC
+    token_contract: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+    token_decimals: 6
+    confirmations_required: 3
+  - id: research-trx
+    provider: tron
+    address: "TReplaceMe"
+    asset: TRX
   - id: research-usdt-tron
     provider: tron
     address: "TReplaceMe"
     asset: USDT
     token_contract: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+    token_decimals: 6
     confirmations_required: 1
+  - id: donatepay
+    provider: donatepay
+    enabled: false
+    # After confirming the account balance currency, set asset to that currency.
+  - id: donationalerts
+    provider: donationalerts
+    enabled: false
 
 logging:
   level: INFO
