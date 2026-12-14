@@ -25,8 +25,12 @@ providers:
     api_url: https://mempool.space/api
   ethereum:
     api_url: https://api.etherscan.io/v2/api
+    # Optional independent balances; when set, Etherscan reads history only.
+    # balance_rpc_url: https://ethereum-rpc.publicnode.com
   tron:
     api_url: https://api.trongrid.io
+    # Must expose confirmed-state /walletsolidity methods on TRON mainnet.
+    # balance_rpc_url: https://tron-solidity-rpc.publicnode.com
   donatepay:
     # Set to the provider timezone after confirming it for offset-less timestamps.
     # timezone: Europe/Moscow

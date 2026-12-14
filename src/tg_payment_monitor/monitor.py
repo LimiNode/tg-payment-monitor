@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import InvalidOperation
 from math import ceil
@@ -12,6 +13,7 @@ from zoneinfo import ZoneInfoNotFoundError
 import httpx
 
 from .config import DONATION_PROVIDERS, Settings
+from .balance_rpc import BalanceRpc
 from .donations import DonatePayProvider, DonationAlertsProvider
 from .models import IncomingTransaction
 from .providers import ProviderError, provider_for
@@ -42,6 +44,7 @@ class PaymentMonitor:
         self._poll_lock = asyncio.Lock()
         self._limited_until: dict[str, float] = {}
         self.provider_health: dict[str, dict[str, object]] = {}
+        self.balance_health: dict[str, dict[str, object]] = {}
         self.started_at = datetime.now(timezone.utc)
         self._started_monotonic = monotonic()
         self._poll_started_monotonic: float | None = None
@@ -122,6 +125,8 @@ class PaymentMonitor:
             for wallet in self.settings.wallets:
                 if not wallet.enabled:
                     continue
+                if self.settings.balance_rpc_url(wallet):
+                    await self._poll_rpc_balance(wallet, client)
                 if self._limited_until.get(wallet.provider, 0) > monotonic():
                     previous = self.provider_health.get(wallet.id, {})
                     self.provider_health[wallet.id] = {"status": "rate_limited", "last_success": previous.get("last_success"),
@@ -147,6 +152,8 @@ class PaymentMonitor:
                     )
                     provider = source_for(self.settings, wallet, client)
                     snapshot, transactions = await provider.read(wallet, checkpoint=checkpoint)
+                    if self.settings.balance_rpc_url(wallet):
+                        snapshot = replace(snapshot, balance=None)
                     found.extend(self.store.record_poll(snapshot, transactions,
                                                        confirmations=wallet.confirmations_required, baseline=baseline,
                                                        historical_cutoff=legacy_cutoff))
@@ -185,6 +192,28 @@ class PaymentMonitor:
         finally:
             if own_client:
                 await client.aclose()
+
+    async def _poll_rpc_balance(self, wallet, client) -> None:
+        key = "rpc:" + wallet.provider
+        previous = self.balance_health.get(wallet.id, {})
+        if self._limited_until.get(key, 0) > monotonic():
+            self.balance_health[wallet.id] = {"status": "rate_limited", "last_success": previous.get("last_success"),
+                                              "error": "RPC provider cooldown is active"}
+            return
+        try:
+            snapshot = await BalanceRpc(client).read(wallet, self.settings.balance_rpc_url(wallet))
+        except (ProviderError, KeyError, TypeError, ValueError, InvalidOperation) as exc:
+            status = exc.status if isinstance(exc, ProviderError) else "unavailable"
+            error = str(exc) if isinstance(exc, ProviderError) else "Invalid RPC balance response"
+            if status == "rate_limited":
+                self._limited_until[key] = monotonic() + max(self.settings.poll_interval_seconds, exc.retry_after or 0)
+            self.balance_health[wallet.id] = {"status": status, "last_success": previous.get("last_success"), "error": error}
+            if previous.get("error") != error:
+                logger.warning("RPC balance %s: %s", wallet.id, error)
+            return
+        # A balance write must never create or advance a history checkpoint.
+        self.store.update_balance(snapshot)
+        self.balance_health[wallet.id] = {"status": "active", "last_success": snapshot.observed_at.isoformat(), "error": None}
 
     async def run(self) -> None:
         while not self._stop.is_set():

@@ -88,6 +88,9 @@ class TelegramMonitor:
                     value = "disabled"
                 else:
                     value = "unavailable"
+                if source.enabled and self.settings.balance_rpc_url(source):
+                    rpc = self.monitor.balance_health.get(source.id, {})
+                    value += "; RPC " + html.escape(str(rpc.get("status") or "awaiting first poll"))
                 lines.append(f"{html.escape(source.id)}: {value}")
             await message.answer("\n".join(lines), parse_mode="HTML")
 
@@ -125,6 +128,9 @@ class TelegramMonitor:
                      f"Pending notifications: {self.monitor.store.pending_notifications()}. Uncertain: {self.monitor.store.uncertain_notifications()}"]
             for wallet in self.settings.wallets:
                 item = health.get(wallet.id)
+                if wallet.enabled and self.settings.balance_rpc_url(wallet):
+                    rpc = self.monitor.balance_health.get(wallet.id, {})
+                    lines.append(f"{html.escape(wallet.id)} RPC balance: {html.escape(str(rpc.get('status') or 'awaiting first poll'))}; last success {html.escape(str(rpc.get('last_success') or 'never'))}")
                 if not wallet.enabled:
                     lines.append(f"{html.escape(wallet.id)}: disabled")
                 elif self.settings.missing_provider_settings(wallet):
@@ -163,13 +169,15 @@ class TelegramMonitor:
             limited = sum(1 for wallet in enabled if self.monitor.provider_health.get(wallet.id, {}).get("status") == "rate_limited")
             unavailable = sum(1 for wallet in enabled if self.monitor.provider_health.get(wallet.id, {}).get("status") in {"unavailable", "authorization_required", "not_configured"})
             heartbeat = self.monitor.heartbeat_status()
+            rpc_sources = [wallet for wallet in enabled if self.settings.balance_rpc_url(wallet)]
+            rpc_active = sum(1 for wallet in rpc_sources if self.monitor.balance_health.get(wallet.id, {}).get("status") == "active")
             if not database or heartbeat == "UNHEALTHY":
                 overall = "UNHEALTHY"
             elif heartbeat == "STARTING":
                 overall = "STARTING"
             elif unavailable == len(enabled) and enabled:
                 overall = "UNHEALTHY"
-            elif active != len(enabled) or not enabled or pending or uncertain:
+            elif active != len(enabled) or rpc_active != len(rpc_sources) or not enabled or pending or uncertain:
                 overall = "DEGRADED"
             else:
                 overall = "HEALTHY"
@@ -182,7 +190,8 @@ class TelegramMonitor:
                      f"Last completed poll: {_age(self.monitor.last_poll_finished_at)}",
                      f"Last cycle error: {html.escape(self.monitor.last_poll_error or 'none')}",
                      f"Poll interval: {self.settings.poll_interval_seconds}s",
-                     f"Available sources: {active}/{len(enabled)}",
+                     f"Available sources: {active}/{len(enabled)} (history)",
+                     f"RPC balances: {rpc_active}/{len(rpc_sources)} available",
                      f"Rate limited: {limited}",
                      f"Unavailable: {unavailable}",
                      f"Pending notifications: {pending if pending is not None else 'N/A'}",
@@ -205,7 +214,10 @@ class TelegramMonitor:
             active = sum(1 for wallet in self.settings.wallets if wallet.enabled and health.get(wallet.id, {}).get("status") == "active")
             limited = sum(1 for wallet in self.settings.wallets if wallet.enabled and health.get(wallet.id, {}).get("status") == "rate_limited")
             unavailable = sum(1 for wallet in self.settings.wallets if wallet.enabled and health.get(wallet.id, {}).get("status") not in {"active", "rate_limited"})
-            await message.answer(f"Refresh finished. New transactions: {len(found)}. Sources: {active} active, {limited} rate limited, {unavailable} unavailable.")
+            rpc_sources = [wallet for wallet in self.settings.wallets if wallet.enabled and self.settings.balance_rpc_url(wallet)]
+            rpc_active = sum(1 for wallet in rpc_sources if self.monitor.balance_health.get(wallet.id, {}).get("status") == "active")
+            rpc_summary = f" RPC balances: {rpc_active}/{len(rpc_sources)} available." if rpc_sources else ""
+            await message.answer(f"Refresh finished. New transactions: {len(found)}. Sources: {active} active, {limited} rate limited, {unavailable} unavailable." + rpc_summary)
 
         @self.router.message(Command("recover"))
         async def recover(message: Message):

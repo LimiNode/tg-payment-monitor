@@ -4,6 +4,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
+from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
 import yaml
@@ -52,6 +53,8 @@ class Settings:
     donationalerts_client_secret: str = field(default="", repr=False)
     donationalerts_token_file: Path | None = None
     donationalerts_timezone: str = ""
+    ethereum_balance_rpc_url: str = ""
+    tron_balance_rpc_url: str = ""
 
     @classmethod
     def from_files(cls, config_path: str | Path, env_path: str | Path | None = None, *, environ: Mapping[str, str] | None = None) -> "Settings":
@@ -148,6 +151,23 @@ class Settings:
             raise ConfigError("sync.initial_mode must be baseline, backfill or resume")
         donatepay = providers.get("donatepay", {}) or {}
         alerts = providers.get("donationalerts", {}) or {}
+        balance_urls = {}
+        for network in ("ethereum", "tron"):
+            value = (providers.get(network, {}) or {}).get("balance_rpc_url", "")
+            if not isinstance(value, str):
+                raise ConfigError("balance_rpc_url must be a URL string")
+            value = value.strip()
+            if value:
+                try:
+                    parsed = urlsplit(value)
+                    parsed.port  # Validate the optional numeric port before making requests.
+                    valid = parsed.scheme in {"http", "https"} and parsed.hostname and not (
+                        parsed.username or parsed.password or parsed.query or parsed.fragment or any(c.isspace() for c in value))
+                except ValueError:
+                    valid = False
+                if not valid:
+                    raise ConfigError("balance_rpc_url must be HTTP(S), without userinfo, query or fragment")
+            balance_urls[network] = value.rstrip("/")
         token_file = alerts.get("token_file")
         if token_file:
             token_file = (base / Path(token_file).expanduser()).resolve()
@@ -161,7 +181,14 @@ class Settings:
             donationalerts_client_id=env.get("DONATIONALERTS_CLIENT_ID", "").strip(),
             donationalerts_client_secret=env.get("DONATIONALERTS_CLIENT_SECRET", "").strip(),
             donationalerts_token_file=token_file, donationalerts_timezone=str(alerts.get("timezone", "")),
+            ethereum_balance_rpc_url=balance_urls["ethereum"],
+            tron_balance_rpc_url=balance_urls["tron"],
         )
+
+    def balance_rpc_url(self, wallet: Wallet) -> str:
+        if wallet.provider == "ethereum": return self.ethereum_balance_rpc_url
+        if wallet.provider == "tron": return self.tron_balance_rpc_url
+        return ""
 
     def missing_secrets(self) -> tuple[str, ...]:
         missing = list(self.missing_telegram_settings())

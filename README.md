@@ -65,6 +65,23 @@ key or exchange withdrawal token. The Monero view key is intentionally not
 implemented in this beta; a future view-only integration must protect it as a
 confidential credential.
 
+## Independent RPC balances (optional)
+
+Set `providers.ethereum.balance_rpc_url` and/or
+`providers.tron.balance_rpc_url` to use an independent mainnet node for balances.
+For example, PublicNode exposes `https://ethereum-rpc.publicnode.com` and
+`https://tron-solidity-rpc.publicnode.com`. With these options, Etherscan and
+TronGrid are used for history and its metadata only. Unset options retain the
+original combined reads. Token sources require exact contracts and configured
+`token_decimals`; decimals are verified on the RPC contract before reading.
+
+A failed history scan or history cooldown does not block a fresh RPC balance.
+A failed RPC read preserves the previous balance while history can continue.
+`/status`, `/health`, `/balance` and `/refresh` distinguish the two paths.
+Balance updates never create transactions, notifications or history checkpoints.
+`--check-sources` checks both paths independently without opening SQLite.
+See [qualification and limits](docs/rpc-balances.ru.md) before enabling this option.
+
 ## Multiple instances and deployment
 
 Use one `.env`, YAML file and SQLite path per project. Run each instance under
@@ -85,7 +102,10 @@ guarantee is claimed across a network failure. `/balance` marks snapshots older
 than two poll intervals as `STALE`; `/status` retains the last successful poll
 while a provider is rate-limited or unavailable. `/refresh` reports partial
 results and refuses an overlapping cycle. TronGrid requests are paced in the
-adapter, but provider limits can still require a later retry. `/health` uses
+adapter, but provider limits can still require a later retry. Etherscan spacing
+is 600ms, TronGrid history 1100ms, and independent RPC 1100ms per shared client.
+These are conservative floors, not guarantees against account-wide or daily
+limits; cooldown still applies separately to RPC and history. `/health` uses
 monotonic heartbeat timestamps: a running cycle is allowed up to the larger of
 two poll intervals or six request timeouts per enabled source; an idle monitor
 is unhealthy after two poll intervals without a completed cycle (minimum 60s

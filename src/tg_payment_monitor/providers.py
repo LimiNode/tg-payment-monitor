@@ -185,12 +185,13 @@ class BitcoinProvider(BaseProvider):
 
 class EthereumProvider(BaseProvider):
     PAGE_SIZE = 100
-    MIN_REQUEST_INTERVAL = 0.36  # The Ethereum mainnet free tier allows 3 requests/s.
+    MIN_REQUEST_INTERVAL = 0.60  # Conservative floor confirmed by the bounded native scan.
     _last_request: WeakKeyDictionary = WeakKeyDictionary()
 
-    def __init__(self, client: httpx.AsyncClient, base_url: str, api_key: str):
+    def __init__(self, client: httpx.AsyncClient, base_url: str, api_key: str, *, include_balance: bool = True):
         super().__init__(client)
         self.base_url, self.api_key = base_url, api_key
+        self.include_balance = include_balance
 
     async def _query(self, module: str, action: str, **params: Any) -> Any:
         elapsed = monotonic() - self._last_request.get(self.client, 0.0)
@@ -251,7 +252,8 @@ class EthereumProvider(BaseProvider):
             decimals = _integer(response, base=16)
             if wallet.token_decimals is not None and wallet.token_decimals != decimals:
                 raise ProviderError("Ethereum token decimals do not match the configuration")
-        balance = _decimal(await self._query("account", balance_action, **params, tag="latest"), decimals)
+        balance = (_decimal(await self._query("account", balance_action, **params, tag="latest"), decimals)
+                   if self.include_balance else None)
         tip = _integer(await self._query("proxy", "eth_blockNumber"), base=16)
         upper = max(0, tip - max(1, wallet.confirmations_required) + 1)
         lower = _cursor(checkpoint, "block", 300)
@@ -328,15 +330,15 @@ class EthereumProvider(BaseProvider):
 
 class TronProvider(BaseProvider):
     PAGE_SIZE = 200
-    # Keep one shared client below the public free-tier burst limit. A poll can
-    # make several balance, head, history and receipt requests in sequence.
-    MIN_REQUEST_INTERVAL = 0.10
+    # TronGrid counts endpoint-weighted Credits, so spacing is deliberately conservative.
+    MIN_REQUEST_INTERVAL = 1.10
     _last_request: WeakKeyDictionary = WeakKeyDictionary()
 
-    def __init__(self, client: httpx.AsyncClient, base_url: str, api_key: str):
+    def __init__(self, client: httpx.AsyncClient, base_url: str, api_key: str, *, include_balance: bool = True):
         super().__init__(client)
         self.base_url = base_url.rstrip("/")
         self.headers = {"TRON-PRO-API-KEY": api_key} if api_key else {}
+        self.include_balance = include_balance
 
     async def _request(self, method: str, url: str, **kwargs: Any) -> Any:
         elapsed = monotonic() - self._last_request.get(self.client, 0.0)
@@ -401,16 +403,19 @@ class TronProvider(BaseProvider):
             decimals = await self._constant(address, contract, "decimals()")
             if wallet.token_decimals is not None and wallet.token_decimals != decimals:
                 raise ProviderError("TRON token decimals do not match the configuration")
-            balance = _decimal(await self._constant(address, contract, "balanceOf(address)", address[2:].zfill(64)), decimals)
+            balance = (_decimal(await self._constant(address, contract, "balanceOf(address)", address[2:].zfill(64)), decimals)
+                       if self.include_balance else None)
         else:
             decimals = 6
-            account_data = _mapping(await self._get(
-                endpoint, params={"only_confirmed": "true"}, headers=self.headers,
-            ))
-            if account_data.get("success") is not True:
-                raise ProviderError("TronGrid rejected the balance request")
-            accounts = _rows(account_data.get("data"))
-            balance = _decimal(accounts[0].get("balance", 0) if accounts else 0, decimals)
+            balance = None
+            if self.include_balance:
+                account_data = _mapping(await self._get(
+                    endpoint, params={"only_confirmed": "true"}, headers=self.headers,
+                ))
+                if account_data.get("success") is not True:
+                    raise ProviderError("TronGrid rejected the balance request")
+                accounts = _rows(account_data.get("data"))
+                balance = _decimal(accounts[0].get("balance", 0) if accounts else 0, decimals)
 
         head = self._block(await self._get(f"{self.base_url}/wallet/getnowblock", headers=self.headers))
         solid = self._block(await self._get(f"{self.base_url}/walletsolidity/getnowblock", headers=self.headers))
@@ -537,6 +542,6 @@ def _tron_address(value: Any) -> str:
 
 def provider_for(settings: Settings, wallet: Wallet, client: httpx.AsyncClient) -> BaseProvider:
     if wallet.provider == "bitcoin": return BitcoinProvider(client, settings.bitcoin_api_url)
-    if wallet.provider == "ethereum": return EthereumProvider(client, settings.ethereum_api_url, settings.ethereum_api_key)
-    if wallet.provider == "tron": return TronProvider(client, settings.tron_api_url, settings.tron_api_key)
+    if wallet.provider == "ethereum": return EthereumProvider(client, settings.ethereum_api_url, settings.ethereum_api_key, include_balance=not settings.ethereum_balance_rpc_url)
+    if wallet.provider == "tron": return TronProvider(client, settings.tron_api_url, settings.tron_api_key, include_balance=not settings.tron_balance_rpc_url)
     raise ProviderError(f"Unsupported provider: {wallet.provider}")
