@@ -64,6 +64,9 @@ class MonitorStore:
                 notification_state TEXT NOT NULL DEFAULT 'pending',
                 notification_attempts INTEGER NOT NULL DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS preferences (
+                name TEXT PRIMARY KEY, value TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS balances (
                 wallet_id TEXT PRIMARY KEY, provider TEXT NOT NULL, asset TEXT NOT NULL,
                 balance TEXT NOT NULL, observed_at TEXT NOT NULL
@@ -96,6 +99,16 @@ class MonitorStore:
         conn.execute("PRAGMA busy_timeout=10000")
         conn.execute("PRAGMA journal_mode=WAL")
         return conn
+
+    def language(self) -> str | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT value FROM preferences WHERE name='language'").fetchone()
+        return row[0] if row else None
+
+    def set_language(self, language: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("INSERT INTO preferences(name,value) VALUES('language',?) "
+                         "ON CONFLICT(name) DO UPDATE SET value=excluded.value", (language,))
 
     def record_transaction(self, tx: IncomingTransaction) -> bool:
         with self._lock, self._connect() as conn:

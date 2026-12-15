@@ -128,3 +128,7 @@ python -m compileall -q src tests
 
 Tests use deterministic fake providers and never contact a blockchain or
 Telegram.
+
+## Owner interface and languages
+
+[English/Russian localization, help and refresh feedback](docs/localization.md).
