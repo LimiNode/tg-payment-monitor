@@ -15,7 +15,10 @@ technical diagnostics remain in server logs. Exception class names and UTC marke
 remain technical identifiers. Logs, CLI/config validation and operator documentation
 remain in their existing language.
 
-If SQLite cannot be read, `/ping` and diagnostic `/health` fall back to English.
+The saved language is read once during startup and cached in memory. A failed
+startup read falls back to English. `/ping` never reads SQLite or provider state;
+all localization lookups use the cache. Only a successful preference write updates
+the cache, so a failed language change retains the current language.
 A failed language write reports an error without changing the prior preference.
 Menu registration is best effort; a failed registration is logged without secrets,
 and startup attempts it again using the saved preference. Callback selection accepts
@@ -35,8 +38,10 @@ and elapsed monotonic time. A concurrent request immediately reports busy withou
 starting another poll. Scheduled polling retains its existing skip/resume behavior.
 
 Progress delivery is bounded to 10 seconds. Failed progress delivery does not
-cancel polling; the handler attempts a final message instead. Failed final delivery
-or edit is logged and leaves the completed monitor state and lock untouched.
+cancel polling; the handler attempts a final message instead. Editing the final
+result is also bounded to 10 seconds. If it fails, one final send is attempted,
+also bounded to 10 seconds, without repeating the poll. If that send fails, the
+failure is logged; the completed monitor state and lock are unchanged.
 Cancellation propagates with lock cleanup. Source errors remain isolated by the
 existing monitor, and no provider pacing, cooldown, checkpoint or delivery semantics
 are changed. DonationAlerts explicitly reports that its API does not provide a

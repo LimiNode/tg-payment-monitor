@@ -52,14 +52,18 @@ class TelegramMonitor:
         self.router = Router()
         self.lock = InstanceLock(settings.database_path)
         self.locales = Locales()
+        self._language_code = "en"
         self._register_handlers()
 
-    def _language(self) -> str:
+    def _load_language(self) -> None:
         try:
-            return self.locales.normalize(self.monitor.store.language()) or "en"
+            self._language_code = self.locales.normalize(self.monitor.store.language()) or "en"
         except (AttributeError, OSError, sqlite3.Error):
-            # /ping and /health must still work when monitoring/SQLite is unavailable.
-            return "en"
+            self._language_code = "en"
+            logger.warning("Could not load language preference; using English")
+
+    def _language(self) -> str:
+        return self._language_code
 
     def _text(self) -> Text:
         return self.locales.for_language(self._language())
@@ -118,6 +122,7 @@ class TelegramMonitor:
             self.monitor.store.set_language(code)
         except (OSError, sqlite3.Error):
             return text("language_error")
+        self._language_code = code
         text = self.locales.for_language(code)
         await self._set_menu(text)
         return text("language_saved", language=text("name"))
@@ -261,13 +266,18 @@ class TelegramMonitor:
                 complete = counts["active"] == counts["total"] and counts["rpc_active"] == counts["rpc_total"] and counts["total"] > 0
                 title = text("refresh_ok" if complete else "refresh_partial" if counts["active"] or counts["rpc_active"] else "refresh_error")
                 result = text("refresh_result", title=title, found=len(found), elapsed=text.duration(monotonic() - started), **counts)
+            if progress is not None:
+                try:
+                    async with asyncio.timeout(10):
+                        await progress.edit_text(result)
+                    return
+                except Exception:
+                    logger.warning("Could not edit refresh result; attempting one final message")
             try:
-                if progress is not None:
-                    await progress.edit_text(result)
-                else:
+                async with asyncio.timeout(10):
                     await message.answer(result)
             except Exception:
-                logger.warning("Could not display refresh result")
+                logger.warning("Could not send refresh result")
 
         @self.router.message(Command("recover"))
         async def recover(message: Message):
@@ -356,6 +366,7 @@ class TelegramMonitor:
             self.lock.release()
             await self.bot.session.close()
             raise
+        self._load_language()
         await self._set_menu(self._text())
         monitor_task = asyncio.create_task(self.monitor.run(), name="payment-monitor")
         polling_task = asyncio.create_task(self.dispatcher.start_polling(self.bot, allowed_updates=["message", "callback_query"]), name="telegram-polling")

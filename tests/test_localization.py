@@ -1,4 +1,4 @@
-﻿import asyncio
+import asyncio
 import html
 import sqlite3
 from dataclasses import replace
@@ -89,6 +89,7 @@ def test_language_command_persists_and_updates_private_menu(tmp_path):
 def test_language_save_failure_keeps_previous_preference(tmp_path, monkeypatch):
     bot = monitor(tmp_path)
     bot.monitor.store.set_language('ru')
+    bot._load_language()
     def fail(_): raise sqlite3.OperationalError('private database details')
     monkeypatch.setattr(bot.monitor.store, 'set_language', fail)
     async def run():
@@ -146,6 +147,7 @@ def test_language_callback_owner_uses_query_sender_not_bot_message_sender(tmp_pa
 def test_notifications_localize_without_changing_money_identifiers_or_html_escaping(tmp_path, code):
     bot = monitor(tmp_path)
     bot.monitor.store.set_language(code)
+    bot._load_language()
     bot.bot.send_message = AsyncMock()
     tx = IncomingTransaction('wallet<id>', 'donatepay', 'RUB<&', 'tx<42>', Decimal('123.4500'), 1,
                              datetime(2026,12,14,0,1,tzinfo=timezone.utc), net=Decimal('120'), fee=Decimal('3.45'))
@@ -165,6 +167,7 @@ def test_notifications_localize_without_changing_money_identifiers_or_html_escap
 def test_balance_distinguishes_unsupported_api_without_inventing_zero(tmp_path, code):
     bot = monitor(tmp_path)
     bot.monitor.store.set_language(code)
+    bot._load_language()
     bot.settings = replace(bot.settings, wallets=(replace(bot.settings.wallets[0],provider='donationalerts'),))
     async def run():
         try:
@@ -217,7 +220,9 @@ def test_refresh_acknowledges_before_poll_and_edits_same_message_without_stuck_l
                 assert '18 s' in final
                 assert 'private' not in final
                 assert ('Refresh failed' if failure=='poll' else 'Data updated') in final
-                assert len(events)==2
+                assert len(events)==(3 if failure == "edit" else 2)
+                if failure == "edit":
+                    assert events[-1] == ("answer", final)
             assert payment.last_poll_error == ('RuntimeError' if failure=='poll' else None)
         finally: await bot.bot.session.close()
     asyncio.run(run())
@@ -288,6 +293,7 @@ def test_refresh_localized_full_partial_and_failed_sources(tmp_path, history, ex
     bot = monitor(tmp_path)
     bot.monitor = PaymentMonitor(bot.settings)
     bot.monitor.store.set_language('ru')
+    bot._load_language()
     # Two sources so one rate-limited source is a partial result.
     if history == 'rate_limited':
         bot.settings = replace(bot.settings, wallets=(bot.settings.wallets[0],replace(bot.settings.wallets[0],id='other')))
@@ -311,6 +317,7 @@ def test_russian_commands_health_status_and_error_responses(tmp_path):
     bot = monitor(tmp_path)
     bot.monitor = PaymentMonitor(bot.settings)
     bot.monitor.store.set_language('ru')
+    bot._load_language()
     bot.monitor.provider_health['wallet'] = {'status':'unavailable','error':'private upstream details'}
     cases = [('balance','/balance','Последние известные'), ('income','/income','Операций пока нет'),
              ('today','/today','Сегодня (UTC)'), ('month','/month','Текущий месяц (UTC)'),
@@ -325,5 +332,99 @@ def test_russian_commands_health_status_and_error_responses(tmp_path):
                 assert expected in message.answers[0][0]
                 assert 'private upstream details' not in message.answers[0][0]
                 assert 'Overall state:' not in message.answers[0][0]
+        finally: await bot.bot.session.close()
+    asyncio.run(run())
+
+@pytest.mark.parametrize('code', ['en', 'ru'])
+def test_ping_never_reads_sqlite_or_payment_sources_after_startup(tmp_path, code):
+    bot = monitor(tmp_path)
+    bot.monitor.store.set_language(code)
+    bot._load_language()
+    class ForbiddenMonitor:
+        def __getattribute__(self, name):
+            pytest.fail('ping touched monitor/SQLite/payment state: ' + name)
+    bot.monitor = ForbiddenMonitor()
+    async def run():
+        try:
+            message = PrivateMessage('/ping')
+            await callback(bot, 'ping')(message)
+            assert message.answers == [(bot.locales.catalogs[code]['ping'], {})]
+        finally:
+            await bot.bot.session.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('broken', [False, True])
+def test_run_loads_persisted_language_once_before_menu_and_polling(tmp_path, monkeypatch, broken):
+    import tg_payment_monitor.telegram as module
+    bot = monitor(tmp_path)
+    payment = PaymentMonitor(bot.settings)
+    payment.store.set_language('ru')
+    reads = []
+    original = payment.store.language
+    def load():
+        reads.append(1)
+        if broken: raise sqlite3.OperationalError('private SQLite path')
+        return original()
+    monkeypatch.setattr(payment.store, 'language', load)
+    monkeypatch.setattr(module, 'PaymentMonitor', lambda *args, **kwargs: payment)
+    bot.bot.set_my_commands = AsyncMock()
+    expected = 'en' if broken else 'ru'
+    async def polling(*args, **kwargs):
+        assert bot._language() == expected
+        assert bot.bot.set_my_commands.call_args.args[0][0].description == bot.locales.catalogs[expected]['menu']['start']
+        message = PrivateMessage('/ping')
+        await callback(bot, 'ping')(message)
+        assert message.answers[0][0] == bot.locales.catalogs[expected]['ping']
+        assert len(reads) == 1
+    async def idle():
+        await asyncio.Event().wait()
+    monkeypatch.setattr(payment, 'run', idle)
+    monkeypatch.setattr(bot.dispatcher, 'start_polling', polling)
+    async def run():
+        try: await bot.run()
+        finally: await bot.bot.session.close()
+    asyncio.run(run())
+    assert len(reads) == 1
+
+
+@pytest.mark.parametrize('timeout_stage', ['edit', 'fallback'])
+def test_refresh_has_one_bounded_fallback_and_never_repolls(tmp_path, monkeypatch, caplog, timeout_stage):
+    import tg_payment_monitor.telegram as module
+    bot = monitor(tmp_path)
+    payment = PaymentMonitor(bot.settings)
+    payment._poll = AsyncMock(return_value=[])
+    bot.monitor = payment
+    real_timeout = asyncio.timeout
+    calls = []
+    def timeout(seconds):
+        assert seconds == 10
+        calls.append(seconds)
+        return real_timeout(0 if (len(calls) == 2 and timeout_stage == 'edit') or
+                                  (len(calls) == 3 and timeout_stage == 'fallback') else seconds)
+    monkeypatch.setattr(module.asyncio, 'timeout', timeout)
+    async def hang(*args, **kwargs):
+        await asyncio.Event().wait()
+    edit = AsyncMock(side_effect=hang if timeout_stage == 'edit' else RuntimeError('private edit details'))
+    message = PrivateMessage('/refresh')
+    message.answer = AsyncMock(side_effect=[SimpleNamespace(edit_text=edit), None])
+    if timeout_stage == 'fallback':
+        count = 0
+        async def answer(*args, **kwargs):
+            nonlocal count
+            count += 1
+            if count == 1: return SimpleNamespace(edit_text=edit)
+            await hang()
+        message.answer.side_effect = answer
+    async def run():
+        try:
+            await asyncio.wait_for(callback(bot, 'refresh')(message), 2)
+            assert message.answer.await_count == 2
+            edit.assert_awaited_once()
+            payment._poll.assert_awaited_once()
+            assert not payment.poll_running
+            assert payment.last_poll_error is None
+            assert len(calls) == 3
+            assert 'private edit details' not in caplog.text
         finally: await bot.bot.session.close()
     asyncio.run(run())
