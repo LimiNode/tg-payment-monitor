@@ -57,11 +57,20 @@ dynamic financial/user fields are escaped by the callers. Run the tests and buil
 wheel/sdist to verify bundled dictionaries. Add a placeholder-parity test for the
 new dictionary before shipping it.
 
-## Qualification boundary
+## Deployment and acceptance
 
-This candidate is a Draft PR, not the installed production package. All automated
-UI tests use fixtures without Telegram/API requests or payments. Owner acceptance
-of the existing installed version is recorded in
-[the controlled-start report](controlled-start-20261214.ru.md). Candidate acceptance,
-a controlled upgrade, Telegram smoke test and enabling autostart are subsequent
-steps. Contact Relay, Umami, credentials and production SQLite are not modified.
+The owner UI was integrated in PR #4 and installed from source
+`a0b42c1826609959f8f8fe21244a005f5170c03e` on 15 December 2026. The owner
+confirmed the RU/EN Telegram interface on 17 December. A controlled restart
+preserved the saved Russian preference and all 13 Russian menu descriptions;
+checkpoints, balances and notification state remained intact. The universal
+package default remains English for an instance without a saved preference.
+
+The operational service is active with boot autostart disabled pending the
+owner's final decision. Tag/release publication is separate from installation
+and acceptance. These documentation updates do not upgrade the running package.
+Automated tests use fixtures without Telegram/payment API calls or real payments.
+See [controlled start](controlled-start-20261214.ru.md) and
+[release preparation](releases/v0.1.0.md). Private instance checks and backup
+locations are recorded in the existing liminode-ops operational report #47;
+credentials, wallet values and production database contents are not packaged.
